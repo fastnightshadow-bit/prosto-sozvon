@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+assert.ok(existsSync(new URL('../src/index.html',import.meta.url)), 'Application UI is not implemented yet');
+const {_electron}=await import('playwright-core');
+const {PeerServer}=await import('peer');
+const {build}=await import('../scripts/build.mjs');
+const {createServer}=await import('node:http');
+const {readFile}=await import('node:fs/promises');
+const path=await import('node:path');
+const root=path.resolve('test-results/app');
+let signalServer;
+const signal=PeerServer({port:9011,host:'127.0.0.1',path:'/peer'},server=>signalServer=server);
+signal.on('message',(client,message)=>console.log('SIGNAL',message.type));
+await build({outdir:root,config:process.env.SOZVON_PUBLIC_TEST?undefined:{signaling:{host:'127.0.0.1',port:9011,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]}});
+const server=createServer(async(req,res)=>{
+  try {
+    const file=req.url==='/'?'index.html':req.url.slice(1).split('?')[0];
+    if(file.includes('..')){res.writeHead(400).end();return;}
+    res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html');
+    res.end(await readFile(path.join(root,file)));
+  } catch {res.writeHead(404).end();}
+});
+await new Promise(resolve=>server.listen(9012,'127.0.0.1',resolve));
+const browser=await _electron.launch({args:['--no-sandbox','tests/electron-harness.cjs'],env:{...process.env,DISPLAY:process.env.DISPLAY || ':0',XDG_CACHE_HOME:'/tmp/sozvon-test-cache',XDG_CONFIG_HOME:'/tmp/sozvon-test-config'}});
+let alice,bob;
+try {
+  alice=await browser.firstWindow(); bob=browser.windows().find(p=>p!==alice) || await browser.waitForEvent('window');
+  const errors=[];
+  for(const p of [alice,bob])await p.addInitScript(()=>{const Native=window.RTCPeerConnection;window.__rtc=[];window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.__rtc.push(this);}};});
+  for(const p of [alice,bob]) {p.on('pageerror',error=>{errors.push(error.message);console.log('PAGE ERROR',error.message);});p.on('console',m=>{if(m.type()==='error')console.log('CONSOLE',m.text());});}
+  await Promise.all([alice.goto('http://127.0.0.1:9012'),bob.goto('http://127.0.0.1:9012')]);
+  console.log('Clients loaded; public services: '+Boolean(process.env.SOZVON_PUBLIC_TEST));
+  await alice.getByLabel('Ваше имя').fill('Алиса');
+  await alice.getByRole('button',{name:'Создать комнату',exact:true}).click();
+  await alice.locator('[data-room-code]').waitFor();
+  const code=await alice.locator('[data-room-code]').getAttribute('data-room-code');
+  console.log('Host created room');
+  await bob.getByLabel('Ваше имя').fill('Борис');
+  await bob.getByLabel('Код комнаты').fill('wrong');
+  await bob.getByRole('button',{name:'Присоединиться',exact:true}).click();
+  await bob.getByRole('alert').filter({hasText:'32'}).waitFor();
+  await bob.getByLabel('Код комнаты').fill(code);
+  await bob.getByRole('button',{name:'Присоединиться',exact:true}).click();
+  await bob.locator('[data-room-code]').waitFor();
+  console.log('Guest joined room');
+  await alice.locator('[data-peer-state="connected"]').waitFor({timeout:25000});
+  await bob.locator('[data-peer-state="connected"]').waitFor({timeout:25000});
+  // Public diagnostic surface exposes WebRTC stats to the UI, not test-only globals.
+  await alice.getByRole('button',{name:'Состояние соединения'}).click();
+  await alice.locator('[data-received-packets]').filter({hasText:/[1-9]/}).waitFor({timeout:20000});
+  await alice.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await bob.getByRole('button',{name:'Выключить микрофон',exact:true}).click();
+  await alice.locator('[data-participant-name="Борис"][data-muted="true"]').waitFor();
+  await bob.getByRole('button',{name:'Включить микрофон',exact:true}).click();
+  await alice.locator('[data-participant-name="Борис"][data-muted="false"]').waitFor();
+  await bob.getByRole('button',{name:'Выключить звук',exact:true}).click();
+  assert.equal(await bob.locator('audio').evaluateAll(nodes=>nodes.length>0 && nodes.every(n=>n.muted)),true);
+  await alice.screenshot({path:'test-results/room.png'});
+  await alice.getByRole('button',{name:'Выйти из комнаты',exact:true}).click();
+  await bob.getByRole('alert').filter({hasText:'Создатель'}).waitFor({timeout:20000});
+  await bob.getByRole('button',{name:'Создать комнату',exact:true}).waitFor();
+  await bob.getByLabel('Код комнаты').fill('f'.repeat(32));
+  await bob.getByRole('button',{name:'Присоединиться',exact:true}).click();
+  await bob.getByRole('alert').filter({hasText:'не найдена'}).waitFor({timeout:10000});
+  await bob.evaluate(()=>localStorage.setItem('sozvon-preferences',JSON.stringify({name:'Борис',inputId:'unplugged-device'})));
+  await bob.reload();await bob.getByRole('button',{name:'Настройки звука',exact:true}).first().click();
+  assert.match(await bob.locator('#input-device').evaluate(s=>s.selectedOptions[0].textContent),/недоступно/);
+  await bob.locator('#input-device').selectOption('');await bob.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await bob.screenshot({path:'test-results/home.png'});
+  assert.deepEqual(errors,[]);
+  console.log('PASS: two real clients joined; inbound audio RTP received; mute/deafen worked; host departure closed the room; missing rooms fail promptly; unplugged microphone can be reset.');
+} catch(error) {
+  if(alice){console.log('ALICE',await alice.locator('body').innerText());await alice.screenshot({path:'test-results/failure.png'});}
+  if(bob)console.log('BOB',await bob.locator('body').innerText());
+  for(const p of [alice,bob])if(p)console.log('RTC',await p.evaluate(()=>window.__rtc.map(pc=>({ice:pc.iceConnectionState,state:pc.connectionState,local:pc.localDescription?.sdp,remote:pc.remoteDescription?.sdp}))));
+  throw error;
+} finally {
+  await browser.close();
+  await new Promise(resolve=>server.close(resolve));
+  signalServer?.closeAllConnections();signalServer?.close();
+  setTimeout(()=>process.exit(process.exitCode || 0),100);
+}

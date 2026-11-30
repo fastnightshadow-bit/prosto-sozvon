@@ -1,0 +1,169 @@
+import {VoiceSession} from './voice.js';
+import {formatCode} from './protocol.js';
+import {readableError,microphoneConstraints} from './audio.js';
+
+const $=id=>document.getElementById(id);
+const icon=(name)=>`<svg><use href="#i-${name}"/></svg>`;
+let preferences;
+try {preferences=JSON.parse(localStorage.getItem('sozvon-preferences')||'{}');}catch{preferences={};}
+let current={state:'idle',members:[]},testStream=null,testTimeout=null,meterStream=null,meterContext=null,meterFrame=null,toastTimeout=null,statsTimer=null;
+const session=new VoiceSession({onChange:render,onError:showError});
+$('nickname').value=preferences.name || '';
+
+function save(){try{localStorage.setItem('sozvon-preferences',JSON.stringify(preferences));}catch{}}
+function showError(message){$('alert').textContent=message;$('alert').hidden=false;}
+function toast(message){clearTimeout(toastTimeout);$('toast').textContent=message;$('toast').hidden=false;toastTimeout=setTimeout(()=>$('toast').hidden=true,3000);}
+function setIcon(button,name){button.querySelector('use').setAttribute('href','#i-'+name);}
+
+function render(snapshot) {
+  current=snapshot;
+  window.desktop?.setInCall(snapshot.state!=='idle');
+  const joined=snapshot.state==='joined';
+  $('lobby').hidden=snapshot.state!=='idle';$('joining').hidden=snapshot.state!=='joining';$('room').hidden=!joined;
+  $('page-title').innerHTML=joined?'Хорошо, что <span>вы здесь.</span>':'Свои люди.<br><span>Живой разговор.</span>';
+  $('page-subtitle').textContent=joined?'Ваше место для разговоров обо всём.':snapshot.state==='joining'?'Ещё немного — и можно говорить.':'Соберите друзей в одной комнате. Остальное — голосом.';
+  $('nav-count').textContent=snapshot.members.length;
+  $('profile-name').textContent=preferences.name || 'Это вы';
+  $('profile-avatar').textContent=(preferences.name || '?').slice(0,1).toUpperCase();
+  $('profile-status').textContent=joined?'В голосовой комнате':snapshot.state==='joining'?'Подключаемся…':'Ещё не в комнате';
+  $('test-mic').hidden=snapshot.state!=='idle';
+  $('connection-label').textContent=joined?'Состояние звонка':'О соединении';
+  $('sound-title').textContent=joined?(snapshot.muted?'Микрофон выключен':'Ваш микрофон включён'):testStream?'Скажите что-нибудь':'Пусть вас будет слышно';
+  $('sound-subtitle').textContent=joined?(snapshot.deafened?'Звук в наушниках выключен':'Эхоподавление и шумоподавление включены'):testStream?'Звук остаётся только на вашем устройстве':'Проверьте микрофон перед разговором';
+  if(joined){
+    $('active-code').textContent=formatCode(snapshot.code);$('active-code').dataset.roomCode=snapshot.code;
+    $('participant-count').textContent=snapshot.members.length+' / 8';
+    $('room-status').textContent=snapshot.isHost?'Вы создатель. При вашем выходе комната закроется.':'Комната открыта, пока её создатель в сети.';
+    $('empty-room').hidden=snapshot.members.length>1;
+    $('participants').replaceChildren();
+    for(const p of snapshot.members){
+      const self=p.id===snapshot.selfId;
+      const card=document.createElement('div');card.className='participant';card.dataset.participantName=p.name;card.dataset.muted=String(p.muted);card.dataset.peerState=self?'self':p.connected?'connected':'connecting';
+      const avatar=document.createElement('div');avatar.className='participant-avatar';avatar.textContent=p.name.slice(0,2).toUpperCase();
+      const name=document.createElement('strong');name.textContent=p.name+(self?' · вы':'');
+      const status=document.createElement('span');status.className='participant-status';status.textContent=p.muted?'Микрофон выключен':self?'Готовы говорить':p.connected?'На связи':'Соединяем звук…';
+      card.append(avatar,name,status);
+      if(p.muted){const badge=document.createElement('span');badge.className='participant-badge';badge.innerHTML=icon('micoff');card.append(badge);}
+      $('participants').append(card);
+    }
+    $('mute').classList.toggle('active',snapshot.muted);$('mute').setAttribute('aria-label',snapshot.muted?'Включить микрофон':'Выключить микрофон');setIcon($('mute'),snapshot.muted?'micoff':'mic');
+    $('deafen').classList.toggle('active',snapshot.deafened);$('deafen').setAttribute('aria-label',snapshot.deafened?'Включить звук':'Выключить звук');
+  }else $('active-code').removeAttribute('data-room-code');
+  setMeter(snapshot.stream || testStream);
+}
+
+function setMeter(stream) {
+  if(meterStream===stream)return;
+  cancelAnimationFrame(meterFrame);meterContext?.close().catch(()=>{});meterContext=null;meterStream=stream;
+  const bars=[...document.querySelectorAll('.mic-meter i')];bars.forEach(b=>b.classList.remove('lit'));
+  if(!stream)return;
+  meterContext=new AudioContext();
+  const analyser=meterContext.createAnalyser();analyser.fftSize=256;
+  meterContext.createMediaStreamSource(stream).connect(analyser);
+  const values=new Uint8Array(analyser.fftSize);
+  const loop=()=>{
+    analyser.getByteTimeDomainData(values);
+    const rms=Math.sqrt(values.reduce((n,x)=>n+((x-128)/128)**2,0)/values.length);
+    const level=Math.min(10,Math.round(rms*60));
+    bars.forEach((bar,i)=>bar.classList.toggle('lit',i<level && !current.muted));meterFrame=requestAnimationFrame(loop);
+  };loop();
+}
+
+function stopTest(){clearTimeout(testTimeout);testStream?.getTracks().forEach(t=>t.stop());testStream=null;$('test-mic').textContent='Проверить микрофон';setMeter(session.stream);}
+async function start(mode) {
+  $('alert').hidden=true;stopTest();
+  preferences.name=$('nickname').value.trim();save();
+  try{await session.start({mode,code:$('room-code').value,name:preferences.name,inputId:preferences.inputId,outputId:preferences.outputId});}
+  catch(error){showError(readableError(error));render(session.snapshot());}
+}
+$('create-room').onclick=()=>start('create');$('join-room').onclick=()=>start('join');
+$('room-code').addEventListener('keydown',e=>{if(e.key==='Enter')start('join');});
+$('nickname').addEventListener('input',()=>{preferences.name=$('nickname').value;save();$('profile-name').textContent=preferences.name||'Это вы';$('profile-avatar').textContent=(preferences.name||'?').slice(0,1).toUpperCase();});
+$('cancel-join').onclick=()=>session.leave();$('leave-room').onclick=()=>{session.leave();toast('Вы вышли из комнаты');};
+$('mute').onclick=()=>session.setMuted(!current.muted);$('deafen').onclick=()=>session.setDeafened(!current.deafened);
+$('copy-code').onclick=async()=>{
+  try {const code=formatCode(current.code);if(window.desktop)await window.desktop.copyText(code);else await navigator.clipboard.writeText(code);toast('Код скопирован. Отправьте его друзьям.');}
+  catch{showError('Не удалось скопировать автоматически. Выделите код комнаты и нажмите Ctrl+C.');}
+};
+$('test-mic').onclick=async()=>{
+  if(testStream){stopTest();render(session.snapshot());return;}
+  $('alert').hidden=true;$('test-mic').disabled=true;
+  try {
+    const generation=session.generation;
+    const stream=await navigator.mediaDevices.getUserMedia(microphoneConstraints(preferences.inputId));
+    if(current.state!=='idle' || generation!==session.generation){stream.getTracks().forEach(t=>t.stop());return;}
+    testStream=stream;$('test-mic').textContent='Остановить проверку';render(session.snapshot());
+    testTimeout=setTimeout(()=>{stopTest();render(session.snapshot());},15000);
+  }catch(error){showError(readableError(error));}finally{$('test-mic').disabled=false;}
+};
+
+async function refreshDevices(requestPermission=false) {
+  $('device-status').textContent='';
+  let temporary;
+  try {
+    if(requestPermission && !session.stream && !testStream)temporary=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+    const devices=await navigator.mediaDevices.enumerateDevices();
+    for(const [kind,id,pref] of [['audioinput','input-device','inputId'],['audiooutput','output-device','outputId']]){
+      const select=$(id);select.replaceChildren(new Option('Как в Windows',''));
+      let number=0;
+      for(const d of devices.filter(d=>d.kind===kind && d.deviceId && !['default','communications'].includes(d.deviceId))) select.add(new Option(d.label || (kind==='audioinput'?'Микрофон ':'Устройство вывода ')+(++number),d.deviceId));
+      if(preferences[pref] && [...select.options].some(o=>o.value===preferences[pref]))select.value=preferences[pref];
+      else if(preferences[pref]){select.add(new Option('Устройство недоступно — выберите другое',preferences[pref]));select.value=preferences[pref];}
+    }
+  } catch(error){$('device-status').textContent=readableError(error);}
+  finally{temporary?.getTracks().forEach(t=>t.stop());}
+}
+function settings(){$('settings-dialog').showModal();refreshDevices();}
+$('open-settings').onclick=settings;$('sound-settings').onclick=settings;$('refresh-devices').onclick=()=>refreshDevices(true);
+$('input-device').onchange=async e=>{
+  const select=e.target;select.disabled=true;$('device-status').textContent='';
+  const old=preferences.inputId || '';
+  try {stopTest();await session.switchInput(select.value);preferences.inputId=select.value;save();$('device-status').textContent='Микрофон выбран.';}
+  catch(error){select.value=old;$('device-status').textContent=readableError(error);}
+  finally{select.disabled=false;}
+};
+$('output-device').onchange=async e=>{
+  const select=e.target;select.disabled=true;$('device-status').textContent='';const old=preferences.outputId || '';
+  try{await session.setOutput(select.value);preferences.outputId=select.value;save();$('device-status').textContent='Устройство вывода выбрано.';}
+  catch(error){select.value=old;$('device-status').textContent=readableError(error);}finally{select.disabled=false;}
+};
+async function updateStats(){
+  try{const stats=await session.diagnostics();document.querySelector('[data-received-packets]').textContent=String(stats.packets);$('route-info').textContent=stats.routes.length?[...new Set(stats.routes)].join(' · '):current.state==='joined'?'Ожидаем звуковое соединение с другом':'Вы ещё не в звонке';}
+  catch{$('route-info').textContent='Соединение завершено';}
+}
+$('connection-info').onclick=()=>{$('info-dialog').showModal();updateStats();statsTimer=setInterval(updateStats,1000);};
+$('info-dialog').addEventListener('close',()=>clearInterval(statsTimer));
+for(const button of document.querySelectorAll('.close-dialog'))button.onclick=()=>button.closest('dialog').close();
+for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)dialog.close();}});
+window.addEventListener('beforeunload',()=>{stopTest();session.leave();});
+document.addEventListener('keydown',e=>{if(e.ctrlKey && e.shiftKey && e.code==='KeyM' && current.state==='joined')session.setMuted(!current.muted);});
+navigator.mediaDevices?.addEventListener('devicechange',()=>{if($('settings-dialog').open)refreshDevices();});
+let updateState={status:'unconfigured'};
+function renderUpdate(state){
+  updateState=state;
+  const descriptions={
+    unconfigured:['Источник не подключён','Адрес GitHub Releases ещё не задан. После его подключения приложение сможет получать новые версии.'],
+    development:['Режим разработки','Автоматические обновления работают в установленной Windows-версии.'],
+    portable:['Переносимая версия','Для автоматических обновлений установите приложение через установщик.'],
+    idle:['Автообновления включены','Проверяем новые версии при запуске и каждые четыре часа.'],
+    checking:['Проверяем обновления…','Ищем новую версию приложения.'],
+    current:['У вас свежая версия','Проверим снова автоматически.'],
+    downloading:['Скачиваем обновление',`Версия ${state.version || ''} · ${state.progress || 0}%`],
+    downloaded:['Обновление готово',`Версия ${state.version || ''} установится при закрытии приложения.`],
+    error:['Не удалось проверить','Проверьте интернет. Повторим автоматически, или нажмите кнопку ниже.']
+  };
+  const [title,description]=descriptions[state.status] || descriptions.idle;
+  $('update-title').textContent=title;$('update-description').textContent=description;
+  const version=state.currentVersion || __APP_VERSION__;
+  $('app-version').textContent='Версия '+version;
+  document.querySelector('.version').textContent=version;
+  $('update-badge').hidden=state.status!=='downloaded';$('install-update').hidden=state.status!=='downloaded';
+  $('check-updates').disabled=['unconfigured','development','portable','checking','downloading','downloaded'].includes(state.status);
+  $('update-progress').hidden=state.status!=='downloading';$('update-progress').firstElementChild.style.width=(state.progress||0)+'%';
+}
+$('open-updates').onclick=()=>$('updates-dialog').showModal();
+$('check-updates').onclick=async()=>{try{renderUpdate(await window.desktop.checkUpdates());}catch{renderUpdate({...updateState,status:'error'});}};
+$('install-update').onclick=async()=>{try{const result=await window.desktop.installUpdate();if(!result.ok)toast(result.message);}catch{toast('Не удалось запустить обновление. Попробуйте после перезапуска.');}};
+if(window.desktop?.getAppInfo){window.desktop.onUpdate(renderUpdate);window.desktop.getAppInfo().then(info=>renderUpdate(info.updates)).catch(()=>renderUpdate({status:'error'}));}
+else renderUpdate({status:'development'});
+render(session.snapshot());

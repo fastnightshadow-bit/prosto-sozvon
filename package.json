@@ -1,0 +1,76 @@
+{
+  "name": "prosto-sozvon",
+  "version": "0.1.1",
+  "description": "Голосовые комнаты для своих — приложение для Windows",
+  "author": "Prosto Sozvon",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:call": "node tests/call.e2e.mjs",
+    "build": "node scripts/build-icons.mjs && node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "package:win": "npm run build && node scripts/package.mjs",
+    "build:icons": "node scripts/build-icons.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "peer": "^1.0.2",
+    "peerjs": "^1.5.5",
+    "playwright-core": "^1.65.1"
+  },
+  "build": {
+    "appId": "ru.prostosozvon.desktop",
+    "productName": "Prosto Sozvon",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "LICENSE",
+      "README.md"
+    ],
+    "asar": true,
+    "win": {
+      "icon": "electron/icon.ico",
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "Просто созвон",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "artifactName": "Prosto-Sozvon-Setup-${version}-${arch}.${ext}",
+      "include": "electron/installer-hooks.nsh",
+      "installerLanguages": [
+        "ru_RU",
+        "en_US"
+      ]
+    },
+    "artifactName": "Prosto-Sozvon-${version}-${arch}.${ext}",
+    "afterPack": "scripts/after-pack.cjs",
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/fastnightshadow-bit/prosto-sozvon/releases/latest/download/"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

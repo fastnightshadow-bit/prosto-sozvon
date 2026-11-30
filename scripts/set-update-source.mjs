@@ -1,0 +1,10 @@
+import {readFile,writeFile} from 'node:fs/promises';
+let repository=process.argv[2] || process.env.GITHUB_REPOSITORY;
+if(repository?.startsWith('https://github.com/'))repository=repository.slice('https://github.com/'.length).replace(/\/$/,'').replace(/\.git$/,'');
+if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository||''))throw new Error('Use a GitHub repository: owner/repo or https://github.com/owner/repo');
+const feedUrl=`https://github.com/${repository}/releases/latest/download/`;
+await writeFile('electron/update-config.json',JSON.stringify({repository,feedUrl},null,2)+'\n');
+const pkg=JSON.parse(await readFile('package.json','utf8'));
+pkg.build.publish=[{provider:'generic',url:feedUrl}];
+await writeFile('package.json',JSON.stringify(pkg,null,2)+'\n');
+console.log('Update source configured: '+feedUrl);

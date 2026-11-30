@@ -1,0 +1,7 @@
+{
+  "signaling": {},
+  "stun": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"],
+  "openRelay": true,
+  "iceServers": [],
+  "iceTransportPolicy": "all"
+}

@@ -1,0 +1,41 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Verify version matches tag
+        run: node scripts/verify-release.mjs
+      - name: Set update source
+        run: node scripts/set-update-source.mjs
+      - run: npm test
+      - run: npm run package:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify update manifest and installer hash
+        run: node scripts/verify-release.mjs --artifacts
+      - name: Source archive and checksums
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          git archive --format=zip --prefix=prosto-sozvon/ --output="release/Prosto-Sozvon-source-$version.zip" HEAD
+          Get-ChildItem release -File | Where-Object { $_.Name -match '\.(exe|zip|blockmap)$' -or $_.Name -eq 'latest.yml' } | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - name: Publish installer and update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" --title "Просто созвон $env:GITHUB_REF_NAME" --generate-notes release/*.exe release/*.exe.blockmap release/*.zip release/latest.yml release/SHA256SUMS.txt
