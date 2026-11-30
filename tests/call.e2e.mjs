@@ -7,11 +7,26 @@ const {build}=await import('../scripts/build.mjs');
 const {createServer}=await import('node:http');
 const {readFile}=await import('node:fs/promises');
 const path=await import('node:path');
+const {WebSocket,WebSocketServer}=await import('ws');
 const root=path.resolve('test-results/app');
 let signalServer;
 const signal=PeerServer({port:9011,host:'127.0.0.1',path:'/peer'},server=>signalServer=server);
 signal.on('message',(client,message)=>console.log('SIGNAL',message.type));
-await build({outdir:root,config:process.env.SOZVON_PUBLIC_TEST?undefined:{signaling:{host:'127.0.0.1',port:9011,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]}});
+const config=process.env.SOZVON_PUBLIC_TEST?JSON.parse(await readFile('config.json','utf8')):{signaling:{host:'127.0.0.1',port:9011,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]};
+let fallbackServer;
+if(process.env.SOZVON_FALLBACK_TEST && !process.env.SOZVON_PUBLIC_TEST){
+  fallbackServer=new WebSocketServer({host:'127.0.0.1',port:9013});
+  fallbackServer.on('connection',(client,request)=>{
+    const upstream=new WebSocket('ws://127.0.0.1:9011'+request.url);const queue=[];
+    client.on('message',data=>{if(upstream.readyState===WebSocket.OPEN)upstream.send(data.toString());else queue.push(data.toString());});
+    upstream.on('open',()=>queue.splice(0).forEach(data=>upstream.send(data)));
+    upstream.on('message',data=>{if(client.readyState===WebSocket.OPEN)client.send(data.toString());});
+    upstream.on('error',()=>client.close());upstream.on('close',()=>client.close());client.on('close',()=>upstream.close());
+  });
+  config.signalingFallbacks=[{host:'127.0.0.1',port:9013,path:'/peer',secure:false}];
+}
+if(process.env.SOZVON_TEST_RELAY_PORT)config.signalingFallbacks=[{host:'127.0.0.1',port:Number(process.env.SOZVON_TEST_RELAY_PORT),path:'/',secure:false}];
+await build({outdir:root,config});
 const server=createServer(async(req,res)=>{
   try {
     const file=req.url==='/'?'index.html':req.url.slice(1).split('?')[0];
@@ -25,6 +40,9 @@ const browser=await _electron.launch({args:['--no-sandbox','tests/electron-harne
 let alice,bob;
 try {
   alice=await browser.firstWindow(); bob=browser.windows().find(p=>p!==alice) || await browser.waitForEvent('window');
+  for(const page of [alice,bob])page.setDefaultTimeout(30000);
+  let blockedConnections=0;
+  if(process.env.SOZVON_FALLBACK_TEST)for(const page of process.env.SOZVON_FALLBACK_HOST?[alice,bob]:[bob])await page.routeWebSocket(process.env.SOZVON_PUBLIC_TEST?'wss://0.peerjs.com/**':'ws://127.0.0.1:9011/**',ws=>{blockedConnections++;ws.close();});
   const errors=[];
   for(const p of [alice,bob])await p.addInitScript(()=>{const Native=window.RTCPeerConnection;window.__rtc=[];window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.__rtc.push(this);}};});
   for(const p of [alice,bob]) {p.on('pageerror',error=>{errors.push(error.message);console.log('PAGE ERROR',error.message);});p.on('console',m=>{if(m.type()==='error')console.log('CONSOLE',m.text());});}
@@ -61,13 +79,14 @@ try {
   await bob.getByRole('button',{name:'Создать комнату',exact:true}).waitFor();
   await bob.getByLabel('Код комнаты').fill('f'.repeat(32));
   await bob.getByRole('button',{name:'Присоединиться',exact:true}).click();
-  await bob.getByRole('alert').filter({hasText:'не найдена'}).waitFor({timeout:10000});
+  await bob.getByRole('alert').filter({hasText:'не найдена'}).waitFor({timeout:process.env.SOZVON_FALLBACK_TEST?25000:10000});
   await bob.evaluate(()=>localStorage.setItem('sozvon-preferences',JSON.stringify({name:'Борис',inputId:'unplugged-device'})));
   await bob.reload();await bob.getByRole('button',{name:'Настройки звука',exact:true}).first().click();
   assert.match(await bob.locator('#input-device').evaluate(s=>s.selectedOptions[0].textContent),/недоступно/);
   await bob.locator('#input-device').selectOption('');await bob.getByRole('button',{name:'Закрыть',exact:true}).click();
   await bob.screenshot({path:'test-results/home.png'});
   assert.deepEqual(errors,[]);
+  if(process.env.SOZVON_FALLBACK_TEST)assert.ok(blockedConnections>0,'The guest must encounter a blocked primary connection');
   console.log('PASS: two real clients joined; inbound audio RTP received; mute/deafen worked; host departure closed the room; missing rooms fail promptly; unplugged microphone can be reset.');
 } catch(error) {
   if(alice){console.log('ALICE',await alice.locator('body').innerText());await alice.screenshot({path:'test-results/failure.png'});}
@@ -78,5 +97,6 @@ try {
   await browser.close();
   await new Promise(resolve=>server.close(resolve));
   signalServer?.closeAllConnections();signalServer?.close();
+  fallbackServer?.clients.forEach(client=>client.terminate());fallbackServer?.close();
   setTimeout(()=>process.exit(process.exitCode || 0),100);
 }

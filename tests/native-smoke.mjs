@@ -1,8 +1,13 @@
 import {_electron} from 'playwright-core';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import path from 'node:path';
 const {version}=JSON.parse(await readFile('package.json','utf8'));
-const app=await _electron.launch({args:['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','.'],env:{...process.env,DISPLAY:process.env.DISPLAY||':0',XDG_CONFIG_HOME:'/tmp/sozvon-native-config',XDG_CACHE_HOME:'/tmp/sozvon-native-cache'}});
+const harness=path.resolve('test-results/native-app');
+await mkdir(harness,{recursive:true});
+await writeFile(path.join(harness,'package.json'),JSON.stringify({name:'sozvon-native-smoke',version,main:'main.cjs'}));
+await writeFile(path.join(harness,'main.cjs'),"const {app}=require('electron');app.setPath('userData',require('node:path').join(__dirname,'profile'));require('../../electron/main.cjs');");
+const app=await _electron.launch({args:['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',harness],env:{...process.env,DISPLAY:process.env.DISPLAY||':0'}});
 try {
   const page=await app.firstWindow();await page.getByRole('button',{name:'Создать комнату',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>typeof window.require),'undefined');

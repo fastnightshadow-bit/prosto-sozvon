@@ -1,4 +1,5 @@
 import {Peer} from 'peerjs';
+import {connectSignaling} from './signaling.js';
 import {createCode,normalizeCode,validName,RoomDirectory,validRoster,validMember} from './protocol.js';
 import {iceConfiguration,microphoneConstraints,readableError} from './audio.js';
 
@@ -32,26 +33,29 @@ export class VoiceSession {
         this.stream=stream; this.watchMic();
       }
       const id=this.isHost?this.hostId:'sozvon-'+createCode();
-      this.peer=new Peer(id,{...config.signaling,config:rtc,debug:0});
-      this.peer.on('connection',link=>this.acceptLink(link));
-      this.peer.on('call',call=>this.acceptCall(call));
-      await new Promise((resolve,reject)=>{
-        this.startReject=reject;
-        const timer=setTimeout(()=>reject(new Error('Сервер соединений не ответил. Проверьте интернет и попробуйте снова.')),20000);
-        this.timers.add(timer);
-        this.peer.once('open',()=>{clearTimeout(timer);this.timers.delete(timer);resolve();});
-        this.peer.on('error',error=>{
-          if(generation!==this.generation)return;
-          if(this.state==='joining') (this.startReject || reject)(error);
-          else if(this.state==='joined' && !['peer-unavailable'].includes(error.type)) this.onError(readableError(error));
-        });
-        this.peer.on('disconnected',()=>{
-          if(this.state!=='idle') {
-            this.onError('Связь с сервером прервана. Пробуем восстановить её; текущий звук может продолжать работать.');
-            const t=setTimeout(()=>{if(this.peer && !this.peer.destroyed && this.peer.disconnected)this.peer.reconnect();},2500);
-            this.timers.add(t);
-          }
-        });
+      this.startAbort=new AbortController();
+      const peer=await connectSignaling({createId:attempt=>attempt===0?id:'sozvon-'+createCode(),signal:this.startAbort.signal,
+        endpoints:[config.signaling || {},...(config.signalingFallbacks || [])],
+        createPeer:(peerId,endpoint)=>new Peer(peerId,{...endpoint,config:rtc,debug:0})});
+      if(generation!==this.generation){peer.destroy();return;}
+      this.startAbort=null;this.peer=peer;
+      if(this.isHost){this.hostId=peer.id;this.code=peer.id.slice('sozvon-'.length);}
+      const active=()=>generation===this.generation && this.peer===peer;
+      peer.on('connection',link=>{if(active())this.acceptLink(link);else link.close();});
+      peer.on('call',call=>{if(active())this.acceptCall(call);else call.close();});
+      peer.on('error',error=>{
+        if(!active())return;
+        if(this.state==='joining') this.startReject?.(error);
+        else if(this.state==='joined' && error.type!=='peer-unavailable') this.onError(readableError(error));
+      });
+      peer.on('disconnected',()=>{
+        if(!active() || this.state==='idle')return;
+        this.onError('Связь с сервером прервана. Пробуем восстановить её; текущий звук может продолжать работать.');
+        const t=setTimeout(()=>{
+          this.timers.delete(t);
+          if(active() && !peer.destroyed && peer.disconnected)peer.reconnect();
+        },2500);
+        this.timers.add(t);
       });
       if(generation!==this.generation)return;
       const self={id:this.peer.id,name:cleanName,muted:false};
@@ -271,6 +275,7 @@ export class VoiceSession {
   }
   leave() {
     this.generation++;
+    this.startAbort?.abort();this.startAbort=null;
     this.startReject?.(new Error('Подключение отменено.'));this.startReject=null;this.welcome=null;
     this.state='idle';this.timers.forEach(t=>{clearTimeout(t);clearInterval(t);});this.timers.clear();
     for(const link of this.handshakes.keys())link.close();this.handshakes.clear();this.callTimers.clear();this.retryAt.clear();
