@@ -29,24 +29,26 @@
 
 Files: existing `src/voice.js`, `src/audio.js`, `tests/call.e2e.mjs`, `tests/native-smoke.mjs`, network tests.
 
-- [ ] Install build dependencies locally; run `node --test tests/*.test.js` (expect all 15 baseline tests passing).
-- [ ] Run build and native/call tests; reproduce any defect before changing product behavior, then add a focused regression test and fix it.
-- [ ] Probe public signalling and forced TURN separately; record measured results.
+- [x] Install build dependencies locally; run `node --test tests/*.test.js` (expect all 15 baseline tests passing).
+- [x] Run build and native/call tests; reproduce any defect before changing product behavior, then add a focused regression test and fix it.
+- [x] Probe public signalling and forced TURN separately; record measured results.
 
 ### Task 2: App identity and real update source
 
 Files: `src/icon.svg`, `electron/icon.png`, `electron/icon.ico`, `package.json`, `package-lock.json`, `src/index.html`, `src/app.js`, `electron/update-config.json`, release workflow and verification scripts.
 
-- [ ] Generate a consistent phone icon, inspect rendering at small and large sizes, embed it in Windows EXE and installer.
-- [ ] Set version 0.1.1, configure the GitHub feed and eliminate misleading hardcoded displayed versions.
-- [ ] Verify the update controller and real packaged update behavior; regression tests precede updater fixes.
-- [ ] Build NSIS and ZIP; validate installer and latest.yml hashes and version.
+- [x] Generate a consistent phone icon, inspect rendering at small and large sizes, embed it in Windows EXE and installer.
+- [x] Set version 0.1.1, configure the GitHub feed and eliminate misleading hardcoded displayed versions.
+- [x] Verify the update controller and real packaged update behavior; regression tests precede updater fixes.
+- [x] Build NSIS and ZIP; validate installer and latest.yml hashes and version.
 
 ### Task 3: Review, publish and deliver
 
 Files: README, verification notes, user-facing files in outputs; GitHub repo/release.
 
-- [ ] Run final tests appropriate to actual changes; review the diff independently.
-- [ ] Create the dedicated GitHub repository, push only reviewed project files and publish verified installer, ZIP, blockmap, latest.yml and checksums.
-- [ ] Read the public release/feed back and verify downloads/check-for-update.
-- [ ] Deliver the installer, source ZIP and short Russian installation/update instructions; report any unverified network behavior.
+- [x] Run final tests appropriate to actual changes; review the diff independently.
+- [x] Create the dedicated GitHub repository, push only reviewed project files and publish verified installer, ZIP, blockmap, latest.yml and checksums.
+- [x] Read the public release/feed back and verify downloads/check-for-update.
+- [x] Deliver the installer, source ZIP and short Russian installation/update instructions; report any unverified network behavior.
+
+Execution note: GitHub OAuth does not permit workflow creation. The reviewed workflow is supplied as an inactive docs template; release artifacts were published directly and real app updates were verified. Forced TURN remains unverified as documented.
