@@ -1,17 +1,20 @@
 import {VoiceSession} from './voice.js';
 import {formatCode} from './protocol.js';
 import {readableError,microphoneConstraints} from './audio.js';
+import {signalingEndpoints,probeEndpoint,networkAdvice,makeNetworkReport,nativeError} from './network.js';
 
 const $=id=>document.getElementById(id);
 const icon=(name)=>`<svg><use href="#i-${name}"/></svg>`;
 let preferences;
 try {preferences=JSON.parse(localStorage.getItem('sozvon-preferences')||'{}');}catch{preferences={};}
 let current={state:'idle',members:[]},testStream=null,testTimeout=null,meterStream=null,meterContext=null,meterFrame=null,toastTimeout=null,statsTimer=null;
+let networkResults=[],nativeNetwork={},networkChecking=false,networkController=null,networkRun=0,joinRequest=0,lastFailureStep='',networkRepairing=false;
+const endpoints=signalingEndpoints(__CONFIG__);
 const session=new VoiceSession({onChange:render,onError:showError});
 $('nickname').value=preferences.name || '';
 
 function save(){try{localStorage.setItem('sozvon-preferences',JSON.stringify(preferences));}catch{}}
-function showError(message){$('alert').textContent=message;$('alert').hidden=false;}
+function showError(message){$('alert-message').textContent=message;$('alert').hidden=false;}
 function toast(message){clearTimeout(toastTimeout);$('toast').textContent=message;$('toast').hidden=false;toastTimeout=setTimeout(()=>$('toast').hidden=true,3000);}
 function setIcon(button,name){button.querySelector('use').setAttribute('href','#i-'+name);}
 
@@ -19,9 +22,14 @@ function render(snapshot) {
   current=snapshot;
   window.desktop?.setInCall(snapshot.state!=='idle');
   const joined=snapshot.state==='joined';
+  if(joined && snapshot.signalingHost)networkResults=networkResults.filter(r=>r.host!==snapshot.signalingHost).concat({host:snapshot.signalingHost,ok:true,code:'OPEN'});
   $('lobby').hidden=snapshot.state!=='idle';$('joining').hidden=snapshot.state!=='joining';$('room').hidden=!joined;
-  $('page-title').innerHTML=joined?'Хорошо, что <span>вы здесь.</span>':'Свои люди.<br><span>Живой разговор.</span>';
-  $('page-subtitle').textContent=joined?'Ваше место для разговоров обо всём.':snapshot.state==='joining'?'Ещё немного — и можно говорить.':'Соберите друзей в одной комнате. Остальное — голосом.';
+  $('page-title').innerHTML=joined?'Все свои. <span>Все рядом.</span>':'Свои люди.<br><span>На одной волне.</span>';
+  $('page-subtitle').textContent=joined?'Разговор начинается с простого «привет».':snapshot.state==='joining'?'Готовим место для вашего разговора.':'Создайте комнату, позовите друзей — и просто говорите.';
+  const steps={microphone:['Проверяем микрофон','Разрешите доступ, если Windows об этом спросит.'],signaling:['Находим сервер','Устанавливаем защищённое соединение.'],fallback:['Пробуем резервный путь','Основной сервер не ответил. Ничего переключать не нужно.'],room:['Входим к друзьям','Ищем комнату и соединяем участников.']};
+  const step=steps[snapshot.step] || steps.signaling;
+  $('joining-title').textContent=step[0];$('joining-description').textContent=step[1];
+  for(const [id,active] of [['step-mic',snapshot.step==='microphone'],['step-server',['signaling','fallback'].includes(snapshot.step)],['step-room',snapshot.step==='room']])$(id).classList.toggle('active',active);
   $('nav-count').textContent=snapshot.members.length;
   $('profile-name').textContent=preferences.name || 'Это вы';
   $('profile-avatar').textContent=(preferences.name || '?').slice(0,1).toUpperCase();
@@ -50,6 +58,7 @@ function render(snapshot) {
     $('deafen').classList.toggle('active',snapshot.deafened);$('deafen').setAttribute('aria-label',snapshot.deafened?'Включить звук':'Выключить звук');
   }else $('active-code').removeAttribute('data-room-code');
   setMeter(snapshot.stream || testStream);
+  renderNetwork();
 }
 
 function setMeter(stream) {
@@ -71,15 +80,28 @@ function setMeter(stream) {
 
 function stopTest(){clearTimeout(testTimeout);testStream?.getTracks().forEach(t=>t.stop());testStream=null;$('test-mic').textContent='Проверить микрофон';setMeter(session.stream);}
 async function start(mode) {
+  if(current.state!=='idle' || networkRepairing)return;
+  const request=++joinRequest;stopNetworkCheck();
   $('alert').hidden=true;stopTest();
   preferences.name=$('nickname').value.trim();save();
+  await window.desktop?.clearNetworkErrors?.().catch(()=>{});
+  if(request!==joinRequest)return;
   try{await session.start({mode,code:$('room-code').value,name:preferences.name,inputId:preferences.inputId,outputId:preferences.outputId});}
-  catch(error){showError(readableError(error));render(session.snapshot());}
+  catch(error){
+    if(request!==joinRequest)return;
+    lastFailureStep=error.step || '';
+    if(['signaling','fallback'].includes(error.step))await window.desktop?.diagnoseNetwork?.().catch(()=>{});
+    nativeNetwork=await window.desktop?.getNetworkInfo?.().catch(()=>({})) || {};
+    if(request!==joinRequest)return;
+    const nativeCode=nativeError(nativeNetwork);
+    showError(nativeCode && ['signaling','fallback'].includes(error.step)?networkAdvice(nativeCode):readableError(error));render(session.snapshot());
+    if(['signaling','fallback'].includes(error.step))void runNetworkCheck(false);
+  }
 }
 $('create-room').onclick=()=>start('create');$('join-room').onclick=()=>start('join');
 $('room-code').addEventListener('keydown',e=>{if(e.key==='Enter')start('join');});
 $('nickname').addEventListener('input',()=>{preferences.name=$('nickname').value;save();$('profile-name').textContent=preferences.name||'Это вы';$('profile-avatar').textContent=(preferences.name||'?').slice(0,1).toUpperCase();});
-$('cancel-join').onclick=()=>session.leave();$('leave-room').onclick=()=>{session.leave();toast('Вы вышли из комнаты');};
+$('cancel-join').onclick=()=>{joinRequest++;session.leave();};$('leave-room').onclick=()=>{session.leave();toast('Вы вышли из комнаты');};
 $('mute').onclick=()=>session.setMuted(!current.muted);$('deafen').onclick=()=>session.setDeafened(!current.deafened);
 $('copy-code').onclick=async()=>{
   try {const code=formatCode(current.code);if(window.desktop)await window.desktop.copyText(code);else await navigator.clipboard.writeText(code);toast('Код скопирован. Отправьте его друзьям.');}
@@ -135,7 +157,65 @@ $('connection-info').onclick=()=>{$('info-dialog').showModal();updateStats();sta
 $('info-dialog').addEventListener('close',()=>clearInterval(statsTimer));
 for(const button of document.querySelectorAll('.close-dialog'))button.onclick=()=>button.closest('dialog').close();
 for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)dialog.close();}});
-window.addEventListener('beforeunload',()=>{stopTest();session.leave();});
+window.addEventListener('beforeunload',()=>{joinRequest++;stopNetworkCheck();stopTest();session.leave();});
+
+function renderNetwork(){
+  const ready=networkResults.some(r=>r.ok);
+  const state=current.state==='joined'?'ready':current.state==='joining' || networkChecking?'checking':ready?'ready':networkResults.length?'error':'unknown';
+  $('network-badge').dataset.state=state;
+  $('network-status').textContent=current.state==='joined'?'Вы в комнате':current.state==='joining'?'Подключаемся':networkChecking?'Проверяем соединение':ready?'Сервер доступен':networkResults.length?'Нужна проверка связи':'Проверить соединение';
+  $('network-results').replaceChildren();
+  for(const endpoint of endpoints){
+    const result=networkResults.find(r=>r.host===endpoint.host);const row=document.createElement('div');row.className='network-result';row.dataset.state=result?.ok?'ready':networkChecking?'checking':result?'error':'unknown';
+    const label=document.createElement('strong');label.textContent=endpoint.label;
+    const detail=document.createElement('span');detail.textContent=result?.ok?`Доступен${Number.isFinite(result.ms)?' · '+result.ms+' мс':''}`:networkChecking?'Проверяем…':result?'Нет ответа':'Ещё не проверен';
+    row.append(label,detail);$('network-results').append(row);
+  }
+  const code=nativeError(nativeNetwork);
+  $('network-advice').textContent=networkChecking?'Обычно это занимает несколько секунд.':ready?'Можно создавать комнату или входить по коду. Доступность звука проверяется уже в звонке.':networkResults.length?networkAdvice(code):'Нажмите «Проверить снова», чтобы проверить доступ к серверам.';
+  $('check-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
+  $('repair-network').hidden=ready || !nativeNetwork.events?.some(e=>/NAME_NOT_RESOLVED|DNS_|PROXY_|TUNNEL_CONNECTION_FAILED/.test(e.code)) || !window.desktop?.repairNetwork;
+  $('repair-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
+  $('reset-network').hidden=!nativeNetwork.mode || nativeNetwork.mode==='system';
+  $('reset-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
+  $('create-room').disabled=$('join-room').disabled=networkRepairing;
+}
+function stopNetworkCheck(){networkRun++;networkController?.abort();networkController=null;networkChecking=false;}
+async function runNetworkCheck(clear=true){
+  if(current.state!=='idle' || networkRepairing)return;
+  stopNetworkCheck();const run=networkRun;networkController=new AbortController();const signal=networkController.signal;
+  networkChecking=true;networkResults=[];renderNetwork();
+  if(clear)await window.desktop?.clearNetworkErrors?.().catch(()=>{});
+  if(run!==networkRun)return;
+  const results=await Promise.all(endpoints.map(endpoint=>probeEndpoint(endpoint,{signal})));
+  if(run!==networkRun)return;
+  if(!results.some(r=>r.ok))await window.desktop?.diagnoseNetwork?.().catch(()=>{});
+  if(run!==networkRun)return;
+  const info=await window.desktop?.getNetworkInfo?.().catch(()=>({})) || {};
+  if(run!==networkRun)return;
+  networkResults=results;nativeNetwork=info;networkChecking=false;
+  if(results.some(r=>r.ok) && ['signaling','fallback'].includes(lastFailureStep))$('alert').hidden=true;
+  renderNetwork();
+}
+function openNetwork(){$('network-dialog').showModal();renderNetwork();if(!networkResults.length && !networkChecking)void runNetworkCheck(false);}
+for(const id of ['open-network','network-badge','error-network'])$(id).onclick=openNetwork;
+$('check-network').onclick=()=>runNetworkCheck();
+$('copy-network-report').onclick=async()=>{
+  try{
+    const info=await window.desktop?.getNetworkInfo?.().catch(()=>nativeNetwork) || nativeNetwork;
+    const report=makeNetworkReport({version:__APP_VERSION__,results:networkResults,native:info,stage:lastFailureStep});
+    if(window.desktop)await window.desktop.copyText(report);else await navigator.clipboard.writeText(report);
+    $('network-action-status').textContent='Отчёт скопирован. Его можно вставить в сообщение.';
+  }catch{$('network-action-status').textContent='Не удалось скопировать отчёт. Повторите попытку.';}
+};
+async function repairNetwork(reset=false){
+  if(current.state!=='idle' || networkRepairing)return;
+  stopNetworkCheck();networkRepairing=true;renderNetwork();
+  try{const result=await (reset?window.desktop.resetNetwork():window.desktop.repairNetwork());$('network-action-status').textContent=result.message || 'Системные настройки восстановлены.';}
+  catch{$('network-action-status').textContent='Не удалось изменить параметры. Скопируйте отчёт.';}
+  finally{networkRepairing=false;await runNetworkCheck(false);if(!reset && networkResults.some(r=>r.ok))$('network-action-status').textContent='Соединение восстановлено. Можно создавать комнату или входить по коду.';}
+}
+$('repair-network').onclick=()=>repairNetwork();$('reset-network').onclick=()=>repairNetwork(true);
 document.addEventListener('keydown',e=>{if(e.ctrlKey && e.shiftKey && e.code==='KeyM' && current.state==='joined')session.setMuted(!current.muted);});
 navigator.mediaDevices?.addEventListener('devicechange',()=>{if($('settings-dialog').open)refreshDevices();});
 let updateState={status:'unconfigured'};
@@ -167,3 +247,4 @@ $('install-update').onclick=async()=>{try{const result=await window.desktop.inst
 if(window.desktop?.getAppInfo){window.desktop.onUpdate(renderUpdate);window.desktop.getAppInfo().then(info=>renderUpdate(info.updates)).catch(()=>renderUpdate({status:'error'}));}
 else renderUpdate({status:'development'});
 render(session.snapshot());
+void runNetworkCheck();

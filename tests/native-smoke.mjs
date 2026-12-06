@@ -15,6 +15,7 @@ try {
   await page.getByRole('button',{name:'Проверить микрофон',exact:true}).click();
   await page.getByText('Скажите что-нибудь',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Остановить проверку',exact:true}).click();
+  await page.locator('#network-badge:not([data-state="checking"])').waitFor({timeout:20000});
   await page.screenshot({path:'test-results/native-home.png'});
   await page.getByRole('button',{name:'Обновления',exact:true}).click();
   await page.locator('#update-title').filter({hasText:/Источник|Режим|Автообновления/}).waitFor();

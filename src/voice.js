@@ -14,7 +14,8 @@ export class VoiceSession {
   snapshot() {
     return {state:this.state,code:this.code,selfId:this.peer?.id,isHost:this.isHost,
       members:this.members.map(p=>({...p,connected:p.id===this.peer?.id || this.calls.get(p.id)?.peerConnection?.connectionState==='connected'})),
-      muted:this.muted,deafened:this.deafened,stream:this.stream};
+      muted:this.muted,deafened:this.deafened,stream:this.stream,step:this.step,
+      signalingHost:this.peer?.open && !this.peer.disconnected?this.peer.options.host:null};
   }
   emit(){this.onChange(this.snapshot());}
   async start({mode,code,name,inputId='',outputId=''}) {
@@ -23,7 +24,7 @@ export class VoiceSession {
     this.leave();
     const generation=this.generation;
     this.state='joining'; this.code=cleanCode; this.isHost=mode==='create'; this.hostId='sozvon-'+cleanCode;
-    this.name=cleanName; this.outputId=outputId; this.emit();
+    this.name=cleanName; this.outputId=outputId;this.step='microphone'; this.emit();
     try {
       const rtc=await iceConfiguration(config);
       if(generation!==this.generation) return;
@@ -35,6 +36,7 @@ export class VoiceSession {
       const id=this.isHost?this.hostId:'sozvon-'+createCode();
       this.startAbort=new AbortController();
       const peer=await connectSignaling({createId:attempt=>attempt===0?id:'sozvon-'+createCode(),signal:this.startAbort.signal,
+        onAttempt:index=>{this.step=index?'fallback':'signaling';this.emit();},
         endpoints:[config.signaling || {},...(config.signalingFallbacks || [])],
         createPeer:(peerId,endpoint)=>new Peer(peerId,{...endpoint,config:rtc,debug:0})});
       if(generation!==this.generation){peer.destroy();return;}
@@ -62,6 +64,7 @@ export class VoiceSession {
       if(this.isHost) {
         this.directory=new RoomDirectory(self); this.members=this.directory.snapshot();
       } else {
+        this.step='room';this.emit();
         let joinTimer;
         await new Promise((resolve,reject)=>{
           this.startReject=reject; this.welcome=resolve;
@@ -84,7 +87,7 @@ export class VoiceSession {
       const sweep=setInterval(()=>this.sweep(),2000); this.timers.add(sweep);
       this.ensureCalls(); this.emit();
     } catch(error) {
-      if(generation===this.generation){this.leave();throw new Error(readableError(error));}
+      if(generation===this.generation){const step=this.step;this.leave();throw Object.assign(new Error(readableError(error)),{type:error?.type,step});}
     }
   }
   acceptLink(link) {

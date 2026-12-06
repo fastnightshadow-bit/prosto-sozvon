@@ -5,6 +5,7 @@ const {pathToFileURL}=require('node:url');
 const {autoUpdater}=require('electron-updater');
 const {createUpdateController}=require('./updater.cjs');
 const {feedUrl}=require('./update-config.json');
+const {createNetworkMonitor}=require('./network.cjs');
 
 const page=pathToFileURL(path.join(__dirname,'../dist/index.html')).href;
 const isAppUrl=value=>typeof value==='string' && value.split('#')[0]===page;
@@ -14,6 +15,7 @@ else {
   let window,updates,inCall=false;
   app.on('second-instance',()=>{if(window){if(window.isMinimized())window.restore();window.show();window.focus();}});
   app.whenReady().then(()=>{
+    const network=createNetworkMonitor({session:session.defaultSession,app,hosts:['0.peerjs.com','prosto-sozvon-signal.rr9sbdd8yb.chatgpt.site'],canRepair:()=>!inCall});
     nativeTheme.themeSource='dark';
     session.defaultSession.setPermissionRequestHandler((webContents,permission,callback,details)=>{
       const isAudio=permission==='media' && Array.isArray(details.mediaTypes) && details.mediaTypes.length>0 && details.mediaTypes.every(type=>type==='audio');
@@ -23,10 +25,15 @@ else {
       return webContents===window?.webContents && isAppUrl(webContents.getURL()) && permission==='media' && details.mediaType==='audio';
     });
     ipcMain.handle('copy-text',(event,value)=>{
-      if(event.sender!==window?.webContents || !isAppUrl(event.senderFrame?.url) || typeof value!=='string' || value.length>100)throw new Error('Invalid clipboard request');
+      if(event.sender!==window?.webContents || !isAppUrl(event.senderFrame?.url) || typeof value!=='string' || value.length>8000)throw new Error('Invalid clipboard request');
       clipboard.writeText(value);
     });
     const ownEvent=event=>event.sender===window?.webContents && isAppUrl(event.senderFrame?.url);
+    ipcMain.handle('network-info',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return network.snapshot();});
+    ipcMain.handle('network-diagnose',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return network.diagnose();});
+    ipcMain.handle('network-clear',event=>{if(!ownEvent(event))throw new Error('Invalid sender');network.clear();});
+    ipcMain.handle('network-repair',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return network.repair();});
+    ipcMain.handle('network-reset',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return network.reset();});
     ipcMain.handle('app-info',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return {version:app.getVersion(),updates:updates.getState()};});
     ipcMain.handle('check-updates',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return updates.check().then(()=>updates.getState());});
     ipcMain.handle('install-update',event=>{if(!ownEvent(event))throw new Error('Invalid sender');return updates.install();});

@@ -1,9 +1,10 @@
 const retryable=new Set(['network','server-error','socket-error','socket-closed','disconnected']);
 const networkError=()=>Object.assign(new Error('Сервер соединений не ответил.'),{type:'network'});
 
-export async function connectSignaling({createId,createPeer,endpoints,signal,timeout=10000}) {
+export async function connectSignaling({createId,createPeer,endpoints,signal,timeout=10000,onAttempt=()=>{}}) {
   for(let index=0;index<endpoints.length;index++) {
     signal.throwIfAborted();
+    onAttempt(index);
     try {
       return await new Promise((resolve,reject)=>{
         // A lost OPEN may leave the previous ID registered upstream. Invitations

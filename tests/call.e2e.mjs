@@ -7,6 +7,7 @@ const {build}=await import('../scripts/build.mjs');
 const {createServer}=await import('node:http');
 const {readFile}=await import('node:fs/promises');
 const path=await import('node:path');
+const {pathToFileURL}=await import('node:url');
 const {WebSocket,WebSocketServer}=await import('ws');
 const root=path.resolve('test-results/app');
 let signalServer;
@@ -46,7 +47,8 @@ try {
   const errors=[];
   for(const p of [alice,bob])await p.addInitScript(()=>{const Native=window.RTCPeerConnection;window.__rtc=[];window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.__rtc.push(this);}};});
   for(const p of [alice,bob]) {p.on('pageerror',error=>{errors.push(error.message);console.log('PAGE ERROR',error.message);});p.on('console',m=>{if(m.type()==='error')console.log('CONSOLE',m.text());});}
-  await Promise.all([alice.goto('http://127.0.0.1:9012'),bob.goto('http://127.0.0.1:9012')]);
+  const appUrl=process.env.SOZVON_FILE_TEST?pathToFileURL(path.join(root,'index.html')).href:'http://127.0.0.1:9012';
+  await Promise.all([alice.goto(appUrl),bob.goto(appUrl)]);
   console.log('Clients loaded; public services: '+Boolean(process.env.SOZVON_PUBLIC_TEST));
   await alice.getByLabel('Ваше имя').fill('Алиса');
   await alice.getByRole('button',{name:'Создать комнату',exact:true}).click();

@@ -1,0 +1,43 @@
+export function signalingEndpoints(config){return [config.signaling || {},...(config.signalingFallbacks || [])].map((endpoint,index)=>({host:'0.peerjs.com',port:443,path:'/',secure:true,...endpoint,label:index?'Резервный сервер':'Основной сервер'}));}
+
+export function probeEndpoint(endpoint,{signal,timeout=8000,createSocket=url=>new WebSocket(url)}={}) {
+  return new Promise(resolve=>{
+    const host=endpoint.host;let socket,timer,settled=false;const started=performance.now();
+    const finish=(ok,code)=>{
+      if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);
+      if(socket){socket.onmessage=socket.onerror=socket.onclose=null;socket.close();}
+      resolve({host,label:endpoint.label,ok,code,ms:Math.round(performance.now()-started)});
+    };
+    const cancel=()=>finish(false,'CANCELLED');
+    if(signal?.aborted){cancel();return;}
+    const base=(endpoint.path || '/').replace(/\/?$/,'/');
+    const url=new URL(`${endpoint.secure===false?'ws':'wss'}://${host}:${endpoint.port || 443}${base}peerjs`);
+    url.search=new URLSearchParams({key:endpoint.key || 'peerjs',id:'sozvon-'+crypto.randomUUID().replaceAll('-',''),token:crypto.randomUUID(),version:'1.5.5'});
+    timer=setTimeout(()=>finish(false,'TIMEOUT'),timeout);
+    signal?.addEventListener('abort',cancel,{once:true});
+    try {
+      socket=createSocket(url.href);
+      socket.onmessage=event=>{try{const data=JSON.parse(event.data);if(data.type==='OPEN')finish(true,'OPEN');else if(['ERROR','ID-TAKEN','INVALID-KEY'].includes(data.type))finish(false,'SERVER_REJECTED');}catch{finish(false,'INVALID_REPLY');}};
+      socket.onerror=()=>finish(false,'CONNECTION_FAILED');socket.onclose=()=>finish(false,'CONNECTION_CLOSED');
+    }catch{finish(false,'CONNECTION_FAILED');}
+  });
+}
+
+export function networkAdvice(code='') {
+  if(/NAME_NOT_RESOLVED|DNS_/.test(code))return 'Не удалось определить адрес сервера. Нажмите «Восстановить соединение»: приложение попробует другой способ поиска адреса.';
+  if(/PROXY_|TUNNEL_CONNECTION_FAILED/.test(code))return 'Прокси не пропускает подключение. Нажмите «Восстановить соединение», чтобы попробовать прямой доступ только для этого приложения.';
+  if(/CERT_|SSL_/.test(code))return 'Не удалось проверить защищённое соединение. Проверьте дату и время Windows. Фильтрация HTTPS антивирусом также может мешать.';
+  if(/INTERNET_DISCONNECTED/.test(code))return 'Windows сообщает, что подключения к интернету нет. Подключитесь к сети и повторите проверку.';
+  return 'Сеть не пропускает соединение или сервер не отвечает. Скопируйте отчёт, чтобы разобраться в причине. Для сравнения можно проверить через точку доступа телефона.';
+}
+
+export function nativeError(info){const errors=info?.events || [];return errors.findLast(e=>e.code!=='net::ERR_FAILED')?.code || errors.at(-1)?.code;}
+
+export function makeNetworkReport({version,results=[],native={},stage=''}={}) {
+  const clean=value=>String(value || '').replace(/[^a-zA-Z0-9._: -]/g,'').slice(0,100);
+  return ['Prosto Sozvon '+clean(version),new Date().toISOString(),'Stage: '+clean(stage),
+    ...results.map(r=>`${clean(r.host)}: ${r.ok?'OPEN':clean(r.code)} (${Number(r.ms)||0} ms)`),
+    ...(native.events || []).map(e=>`${clean(e.host)}: ${clean(e.code)}`),
+    ...(native.httpChecks || []).map(e=>`${clean(e.host)}: HTTPS ${Number(e.status)||0}`),
+    'Network mode: '+clean(native.mode || 'system')].join('\n');
+}
