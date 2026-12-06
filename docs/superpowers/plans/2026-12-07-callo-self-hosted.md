@@ -38,4 +38,4 @@
 ### Task4: Integration and release (owner)
 - [x] Wire session selection/config/worklet build copy, update diagnostics/native controls/version0.1.5.
 - [x] Run unit, two-client local and public call tests, visual inspection, native smoke.
-- [ ] Independent code review completed and findings fixed. Remaining: build NSIS, verify hashes/manifest, publish release and verify public update feed.
+- [x] Independent review completed and findings fixed; NSIS built and verified; GitHub v0.1.5 published. All six uploaded assets match local SHA-256 digests, and the public automatic-update URL serves the exact 0.1.5 manifest.

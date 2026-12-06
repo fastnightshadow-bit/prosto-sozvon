@@ -12,3 +12,5 @@ Date: 2026-12-07 (Europe/Moscow).
 - Code review issues fixed: coerced IDs, unstable host ordering, per-peer decoder isolation, output-device races across sessions and joining peers, and disappearing room errors.
 
 These tests use synthetic audio on the development computer. They do not prove reachability from the friend's provider or microphone quality in a physical two-computer conversation. Both users must update to 0.1.5; older rooms use the legacy protocol. The free host has daily account quotas (README), and the transport adds 200 ms batching latency. No claim of unlimited hosting or an external cryptographic audit.
+
+Release verification: all 67 unit tests pass; packaged files match tested build and source; all six GitHub assets match SHA-256 and sizes; public latest/download/latest.yml exactly matches the local 0.1.5 manifest. Published: https://github.com/fastnightshadow-bit/prosto-sozvon/releases/tag/v0.1.5 (release ID 471577492, tag commit 7be4f64).
