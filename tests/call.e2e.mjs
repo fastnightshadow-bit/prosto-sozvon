@@ -14,7 +14,8 @@ let signalServer;
 const signal=PeerServer({port:9011,host:'127.0.0.1',path:'/peer'},server=>signalServer=server);
 signal.on('message',(client,message)=>console.log('SIGNAL',message.type));
 const config=process.env.SOZVON_PUBLIC_TEST?JSON.parse(await readFile('config.json','utf8')):{signaling:{host:'127.0.0.1',port:9011,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]};
-if(process.env.SOZVON_RELAY_TEST)config.iceTransportPolicy='relay';
+const relayOnly=Boolean(process.env.SOZVON_RELAY_TEST || process.env.SOZVON_TLS_TEST);
+if(relayOnly)config.iceTransportPolicy='relay';
 let fallbackServer;
 if(process.env.SOZVON_FALLBACK_TEST && !process.env.SOZVON_PUBLIC_TEST){
   fallbackServer=new WebSocketServer({host:'127.0.0.1',port:9013});
@@ -43,6 +44,15 @@ let alice,bob;
 try {
   alice=await browser.firstWindow(); bob=browser.windows().find(p=>p!==alice) || await browser.waitForEvent('window');
   for(const page of [alice,bob])page.setDefaultTimeout(60000);
+  if(process.env.SOZVON_TLS_TEST)for(const page of [alice,bob])await page.route(config.iceConfigUrl,async route=>{
+    const response=await route.fetch();const payload=await response.json();
+    payload.iceServers=payload.iceServers.flatMap(server=>{
+      const urls=(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>url.startsWith('turns:'));
+      return urls.length?[{...server,urls}]:[];
+    });
+    assert.ok(payload.iceServers.length,'production config must provide TURN over TLS');
+    await route.fulfill({response,json:payload});
+  });
   let blockedConnections=0;
   if(process.env.SOZVON_FALLBACK_TEST)for(const page of process.env.SOZVON_FALLBACK_HOST?[alice,bob]:[bob])await page.routeWebSocket(process.env.SOZVON_PUBLIC_TEST?'wss://0.peerjs.com/**':'ws://127.0.0.1:9011/**',ws=>{blockedConnections++;ws.close();});
   const errors=[];
@@ -79,7 +89,7 @@ try {
   await bob.getByRole('button',{name:'Состояние соединения'}).click();
   await bob.locator('[data-received-packets]').filter({hasText:/[1-9]/}).waitFor({timeout:20000});
   await bob.getByRole('button',{name:'Закрыть',exact:true}).click();
-  if(process.env.SOZVON_RELAY_TEST)for(const page of [alice,bob]){
+  if(relayOnly)for(const page of [alice,bob]){
     const types=await page.evaluate(async()=>{
       const routes=[];
       for(const pc of window.__rtc){if(pc.connectionState!=='connected')continue;const stats=await pc.getStats();stats.forEach(r=>{if(r.type==='transport' && r.selectedCandidatePairId){const pair=stats.get(r.selectedCandidatePairId);routes.push(stats.get(pair.localCandidateId)?.candidateType);}});}
@@ -109,7 +119,7 @@ try {
   await bob.screenshot({path:'test-results/home.png'});
   assert.deepEqual(errors,[]);
   if(process.env.SOZVON_FALLBACK_TEST)assert.ok(blockedConnections>0,'The guest must encounter a blocked primary connection');
-  console.log('PASS: two real clients joined; inbound audio RTP received on both; mute/deafen worked; host departure closed the room; missing rooms fail promptly; unplugged microphone can be reset. Relay-only: '+Boolean(process.env.SOZVON_RELAY_TEST));
+  console.log('PASS: two real clients joined; inbound audio RTP received on both; mute/deafen worked; host departure closed the room; missing rooms fail promptly; unplugged microphone can be reset. Relay-only: '+relayOnly+'; TLS-only: '+Boolean(process.env.SOZVON_TLS_TEST));
 } catch(error) {
   if(alice){console.log('ALICE',await alice.locator('body').innerText());await alice.screenshot({path:'test-results/failure.png'});}
   if(bob)console.log('BOB',await bob.locator('body').innerText());
