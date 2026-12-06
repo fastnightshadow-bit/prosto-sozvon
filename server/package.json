@@ -1,0 +1,8 @@
+{
+  "name": "prosto-sozvon-voice-worker",
+  "version": "0.1.5",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev": "wrangler dev --config wrangler.jsonc", "deploy": "wrangler deploy --config wrangler.jsonc"},
+  "devDependencies": {"wrangler": "4.171.0"}
+}

@@ -2110,8 +2110,10 @@ body[data-call-state=joining] .page-heading {
     scroll-behavior: auto !important;
   }
 }
-.app-shell:has(.alert:not([hidden])) {
-  min-height: 730px;
+@media (min-width:760px) and (max-height:700px) {
+  .app-shell:has(.alert:not([hidden])) .page-heading {padding-top:16px}
+  .app-shell:has(.alert:not([hidden])) .name-field {margin-bottom:15px}
+  .app-shell:has(.alert:not([hidden])) .sound-bar {margin-top:12px;padding-top:12px}
 }
 .participants[data-count="1"] {
   translate: 0 -8px;

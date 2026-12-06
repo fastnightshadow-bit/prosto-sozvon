@@ -1,0 +1,11 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "prosto-sozvon-voice",
+  "main": "voice-worker.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "82384b0f03e6c7a99f1c55b2b3d2336f",
+  "workers_dev": true,
+  "durable_objects": {"bindings": [{"name": "VOICE_ROOMS", "class_name": "VoiceRoom"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["VoiceRoom"]}],
+  "observability": {"enabled": false}
+}

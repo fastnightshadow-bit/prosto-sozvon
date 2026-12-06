@@ -1,6 +1,7 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('desktop',Object.freeze({
   copyText:text=>ipcRenderer.invoke('copy-text',text),
+  windowAction:action=>ipcRenderer.invoke('window-action',action),
   getAppInfo:()=>ipcRenderer.invoke('app-info'),
   getNetworkInfo:()=>ipcRenderer.invoke('network-info'),
   diagnoseNetwork:()=>ipcRenderer.invoke('network-diagnose'),

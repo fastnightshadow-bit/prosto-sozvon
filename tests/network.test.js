@@ -1,7 +1,21 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {probeEndpoint,networkAdvice,makeNetworkReport} from '../src/network.js';
+import {probeEndpoint,networkAdvice,makeNetworkReport,signalingEndpoints} from '../src/network.js';
 import {createNetworkMonitor} from '../electron/network.cjs';
+test('own relay probe requires a room welcome and never checks legacy signaling',async()=>{
+  const endpoints=signalingEndpoints({voiceRelayUrl:'wss://voice.example'});
+  assert.equal(endpoints.length,1);assert.equal(endpoints[0].host,'voice.example');
+  let socket,sent;
+  const pending=probeEndpoint(endpoints[0],{createSocket:url=>{assert.match(url,/^wss:\/\/voice\.example\/rooms\/[a-f0-9]{64}$/);return socket={send:value=>sent=JSON.parse(value),close(){this.closed=true;}};}});
+  socket.onopen();assert.equal(sent.type,'hello');assert.equal(sent.host,true);
+  socket.onmessage({data:JSON.stringify({type:'welcome',selfId:sent.id,hostId:sent.id,members:[{id:sent.id}]})});
+  assert.equal((await pending).ok,true);assert.equal(socket.closed,true);
+});
+test('own relay probe rejects a mere upgrade or an invalid welcome',async()=>{
+  let socket;const pending=probeEndpoint({host:'voice.example',voiceRelayUrl:'wss://voice.example'},{createSocket:()=>socket={send(){},close(){this.closed=true;}}});
+  socket.onopen();socket.onmessage({data:'{"type":"welcome","selfId":"other"}'});
+  assert.equal((await pending).ok,false);assert.equal(socket.closed,true);
+});
 test('a WebSocket upgrade alone does not mean PeerJS is ready',async()=>{
   let socket;const pending=probeEndpoint({host:'signal.example'},{timeout:200,createSocket:()=>socket={close(){this.closed=true;}}});
   socket.onopen?.();socket.onmessage({data:JSON.stringify({type:'ERROR',payload:{msg:'not ready'}})});

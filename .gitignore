@@ -4,4 +4,5 @@ release/
 test-results/
 .superpowers/
 *.log
+.wrangler/
 electron/uninstall-files.nsh

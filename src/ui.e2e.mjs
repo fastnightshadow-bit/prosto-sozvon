@@ -8,21 +8,21 @@ import {build} from '../scripts/build.mjs';
 
 const root=path.resolve('test-results/ui-app');
 await mkdir('test-results',{recursive:true});
-await build({outdir:root,config:{signaling:{host:'127.0.0.1',port:9017,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]}});
+await build({outdir:root,config:process.env.SOZVON_VOICE_RELAY_URL?{voiceRelayUrl:process.env.SOZVON_VOICE_RELAY_URL}:{signaling:{host:'127.0.0.1',port:9017,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]}});
 let signalServer;
 PeerServer({port:9017,host:'127.0.0.1',path:'/peer'},server=>signalServer=server);
 const server=createServer(async(req,res)=>{
   try{
     const file=req.url==='/'?'index.html':req.url.slice(1).split('?')[0];
     if(file.includes('..'))return res.writeHead(400).end();
-    res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html');
+    res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.png')?'image/png':'text/html');
     res.end(await readFile(path.join(root,file)));
   }catch{res.writeHead(404).end();}
 });
 await new Promise(resolve=>server.listen(9018,'127.0.0.1',resolve));
 let app;
 try{
-  app=await _electron.launch({args:['--no-sandbox','tests/electron-harness.cjs'],env:{...process.env,SOZVON_TEST_URL:'http://127.0.0.1:9018'}});
+  app=await _electron.launch({args:['--no-sandbox','tests/electron-harness.cjs'],env:{...process.env,SOZVON_TEST_CLIENTS:'4',SOZVON_TEST_URL:'http://127.0.0.1:9018'}});
   const alice=await app.firstWindow(),bob=app.windows().find(page=>page!==alice)||await app.waitForEvent('window');
   const errors=[];
   for(const page of [alice,bob]){
@@ -75,6 +75,19 @@ try{
   await alice.screenshot({path:'test-results/callo-call-1280.png'});
   assert.equal(await alice.locator('#participant-count').textContent(),'2 участника');
   await alice.waitForFunction(()=>document.querySelector('#call-duration').textContent!=='00:00');
+  const extra=app.windows().filter(page=>page!==alice && page!==bob);
+  assert.equal(extra.length,2);
+  for(const [index,page] of extra.entries()){
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.getByLabel('Ваше имя',{exact:true}).fill(['Макс','Саша'][index]);
+    await page.getByLabel('Код комнаты',{exact:true}).fill(code);
+    await page.locator('#join-room').click();await page.locator('[data-room-code]').waitFor();await page.locator('#mute').click();
+  }
+  await alice.locator('#participant-count').filter({hasText:'4 участника'}).waitFor();
+  await alice.locator('#toast').waitFor({state:'hidden'});
+  await alice.waitForTimeout(600);
+  await alice.locator('.participant[data-speaking="true"]').first().waitFor();
+  await alice.screenshot({path:'test-results/callo-group-1280.png'});
   await bob.locator('#mute').click();
   await alice.locator('[data-participant-name="Кирилл"][data-muted="true"]').waitFor();
   await bob.locator('#mute').click();
@@ -83,6 +96,13 @@ try{
   assert.equal(await alice.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.equal(await alice.evaluate(()=>document.documentElement.scrollHeight>innerHeight),false);
   await alice.locator('#leave-room').click();
+  if(process.env.SOZVON_VOICE_RELAY_URL){
+    await alice.locator('#room-code').fill('f'.repeat(32));await alice.locator('#join-room').click();
+    await alice.locator('#alert-message').filter({hasText:'Комната не найдена'}).waitFor();
+    await alice.locator('#network-badge:not([data-state="checking"])').waitFor();
+    assert.equal(await alice.locator('#alert').isVisible(),true,'successful server probe must not erase a room error');
+    await alice.locator('#room-code').fill('');
+  }
   await alice.screenshot({path:'test-results/callo-lobby-760.png'});
   assert.equal(await alice.evaluate(()=>document.documentElement.scrollHeight>innerHeight),false);
   await (await app.browserWindow(alice)).evaluate(window=>window.setContentSize(390,844));

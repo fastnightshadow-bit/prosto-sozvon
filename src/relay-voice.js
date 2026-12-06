@@ -71,7 +71,7 @@ export class RelayVoiceSession {
         if(event.data==='pong'){this.lastPong=Date.now();if(this.pingAt)this.latency=Math.max(0,Date.now()-this.pingAt);this.pingAt=null;this.emit();return;}
         if(event.data.length>8192){this.fail(new Error('Голосовой сервер прислал некорректный ответ.'));return;}
         let data;try {data=JSON.parse(event.data);}catch{return;}
-        if(data?.type==='error'){const error=new Error(serverErrors[data.code] || 'Голосовой сервер недоступен. Попробуйте позже.');reject(error);this.fail(error);return;}
+        if(data?.type==='error'){if(this.state==='joining')this.step='room';const error=new Error(serverErrors[data.code] || 'Голосовой сервер недоступен. Попробуйте позже.');reject(error);this.fail(error);return;}
         if(data?.type==='closed'){const error=new Error('Создатель вышел — комната закрыта. Можно создать новую.');reject(error);this.fail(error);return;}
         if(['welcome','roster'].includes(data?.type)){
           if(!validRelayRoster(data.members,data.hostId,this.selfId) || (data.type==='welcome' && data.selfId!==this.selfId) || (this.hostId && this.hostId!==data.hostId) || (this.isHost && data.hostId!==this.selfId)){

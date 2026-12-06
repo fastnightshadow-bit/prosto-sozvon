@@ -1,23 +1,36 @@
-export function signalingEndpoints(config){return [config.signaling || {},...(config.signalingFallbacks || [])].map((endpoint,index)=>({host:'0.peerjs.com',port:443,path:'/',secure:true,...endpoint,label:index?'Резервный сервер':'Основной сервер'}));}
+export function signalingEndpoints(config){
+  if(config.voiceRelayUrl)return [{host:new URL(config.voiceRelayUrl).hostname,voiceRelayUrl:config.voiceRelayUrl,label:'Сервер голосовых комнат'}];
+  return [config.signaling || {},...(config.signalingFallbacks || [])].map((endpoint,index)=>({host:'0.peerjs.com',port:443,path:'/',secure:true,...endpoint,label:index?'Резервный сервер':'Основной сервер'}));
+}
 
 export function probeEndpoint(endpoint,{signal,timeout=8000,createSocket=url=>new WebSocket(url)}={}) {
   return new Promise(resolve=>{
     const host=endpoint.host;let socket,timer,settled=false;const started=performance.now();
     const finish=(ok,code)=>{
       if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);
-      if(socket){socket.onmessage=socket.onerror=socket.onclose=null;socket.close();}
+      if(socket){socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;try{socket.close();}catch{}}
       resolve({host,label:endpoint.label,ok,code,ms:Math.round(performance.now()-started)});
     };
     const cancel=()=>finish(false,'CANCELLED');
     if(signal?.aborted){cancel();return;}
     const base=(endpoint.path || '/').replace(/\/?$/,'/');
-    const url=new URL(`${endpoint.secure===false?'ws':'wss'}://${host}:${endpoint.port || 443}${base}peerjs`);
-    url.search=new URLSearchParams({key:endpoint.key || 'peerjs',id:'sozvon-'+crypto.randomUUID().replaceAll('-',''),token:crypto.randomUUID(),version:'1.5.5'});
+    const ownRelay=!!endpoint.voiceRelayUrl;
+    const id=crypto.randomUUID().replaceAll('-','');
+    const url=ownRelay?new URL(endpoint.voiceRelayUrl):new URL(`${endpoint.secure===false?'ws':'wss'}://${host}:${endpoint.port || 443}${base}peerjs`);
+    if(ownRelay){url.pathname='/rooms/'+id+crypto.randomUUID().replaceAll('-','');url.search='';url.hash='';}
+    else url.search=new URLSearchParams({key:endpoint.key || 'peerjs',id:'sozvon-'+id,token:crypto.randomUUID(),version:'1.5.5'});
     timer=setTimeout(()=>finish(false,'TIMEOUT'),timeout);
     signal?.addEventListener('abort',cancel,{once:true});
     try {
       socket=createSocket(url.href);
-      socket.onmessage=event=>{try{const data=JSON.parse(event.data);if(data.type==='OPEN')finish(true,'OPEN');else if(['ERROR','ID-TAKEN','INVALID-KEY'].includes(data.type))finish(false,'SERVER_REJECTED');}catch{finish(false,'INVALID_REPLY');}};
+      if(ownRelay)socket.onopen=()=>{try{socket.send(JSON.stringify({type:'hello',v:1,id,name:'Проверка связи',host:true}));}catch{finish(false,'CONNECTION_FAILED');}};
+      socket.onmessage=event=>{try{
+        const data=JSON.parse(event.data);
+        if(ownRelay){
+          if(data.type==='welcome' && data.selfId===id && data.hostId===id && Array.isArray(data.members) && data.members.some(p=>p?.id===id))finish(true,'OPEN');
+          else finish(false,data.type==='error'?'SERVER_REJECTED':'INVALID_REPLY');
+        }else if(data.type==='OPEN')finish(true,'OPEN');else if(['ERROR','ID-TAKEN','INVALID-KEY'].includes(data.type))finish(false,'SERVER_REJECTED');
+      }catch{finish(false,'INVALID_REPLY');}};
       socket.onerror=()=>finish(false,'CONNECTION_FAILED');socket.onclose=()=>finish(false,'CONNECTION_CLOSED');
     }catch{finish(false,'CONNECTION_FAILED');}
   });

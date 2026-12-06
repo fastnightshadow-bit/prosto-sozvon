@@ -1,4 +1,5 @@
 import {VoiceSession} from './voice.js';
+import {RelayVoiceSession} from './relay-voice.js';
 import {formatCode} from './protocol.js';
 import {callDuration,participantLabel,parseContacts,saveContact} from './ui-state.js';
 import {readableError,microphoneConstraints} from './audio.js';
@@ -17,7 +18,8 @@ const meterNodes=new Map(),participantElements=new Map();
 let networkResults=[],nativeNetwork={},networkChecking=false,networkController=null,networkRun=0,joinRequest=0,lastFailureStep='',networkRepairing=false;
 let relayResult=null,relayChecking=false;
 const endpoints=signalingEndpoints(__CONFIG__);
-const session=new VoiceSession({onChange:render,onError:showError});
+const ownRelay=!!__CONFIG__.voiceRelayUrl;
+const session=new (ownRelay?RelayVoiceSession:VoiceSession)({onChange:render,onError:showError});
 $('nickname').value=typeof preferences.name==='string'?preferences.name:'';
 
 function save(){try{localStorage.setItem('sozvon-preferences',JSON.stringify(preferences));}catch{}}
@@ -51,7 +53,9 @@ function renderParticipants(snapshot){
     }
     card.dataset.participantName=p.name;card.dataset.muted=String(p.muted);card.dataset.peerState=self?'self':p.connected?'connected':'connecting';
     if(p.muted)card.dataset.speaking='false';
-    const avatar=card.querySelector('.participant-avatar'),choice=self?selfAvatar():avatars[index%avatars.length];
+    const avatar=card.querySelector('.participant-avatar');
+    const used=new Set([...participantElements.values()].map(element=>element.querySelector('.participant-avatar').dataset.avatar));
+    const choice=self?selfAvatar():(avatar.dataset.avatar || avatars.find(value=>!used.has(value)) || avatars[index%avatars.length]);
     if(avatar.dataset.avatar!==choice){
       avatar.querySelector('.portrait')?.remove();avatar.insertAdjacentHTML('afterbegin',portrait(choice));avatar.dataset.avatar=choice;
     }
@@ -79,9 +83,10 @@ function render(snapshot) {
   $('page-subtitle').hidden=joined;$('call-meta').hidden=!joined;
   $('page-subtitle').textContent=snapshot.state==='joining'?'Готовим место для вашего разговора.':'Ваши люди. Ваш голос. Ваше пространство.';
   const steps={microphone:['Проверяем микрофон','Разрешите доступ, если Windows об этом спросит.'],routing:['Готовим соединение','Получаем актуальные настройки ретранслятора.'],signaling:['Находим сервер','Устанавливаем защищённое соединение.'],fallback:['Пробуем резервный путь','Основной сервер не ответил. Ничего переключать не нужно.'],room:['Входим к друзьям','Соединяем участников. В сложной сети это может занять до 50 секунд.']};
+  steps.audio=['Подключаем звук','Готовим микрофон и наушники для разговора.'];
   const step=steps[snapshot.step] || steps.signaling;
   $('joining-title').textContent=step[0];$('joining-description').textContent=step[1];
-  for(const [id,active] of [['step-mic',snapshot.step==='microphone'],['step-server',['routing','signaling','fallback'].includes(snapshot.step)],['step-room',snapshot.step==='room']])$(id).classList.toggle('active',active);
+  for(const [id,active] of [['step-mic',snapshot.step==='microphone'],['step-server',['routing','signaling','fallback'].includes(snapshot.step)],['step-room',['room','audio'].includes(snapshot.step)]])$(id).classList.toggle('active',active);
   $('nav-count').textContent=snapshot.members.length;renderProfile();
   $('profile-status').textContent=joined?'В голосовой комнате':snapshot.state==='joining'?'Подключаемся…':'Ещё не в комнате';
   $('test-mic').hidden=snapshot.state!=='idle';
@@ -235,15 +240,15 @@ function settings(){openDialog('settings-dialog');refreshDevices();}
 $('open-settings').onclick=settings;$('sound-settings').onclick=settings;$('choose-avatar').onclick=settings;$('refresh-devices').onclick=()=>refreshDevices(true);
 $('input-device').onchange=async e=>{
   const select=e.target;select.disabled=true;$('device-status').textContent='';
-  const old=preferences.inputId || '';
-  try {stopTest();await session.switchInput(select.value);preferences.inputId=select.value;save();$('device-status').textContent='Микрофон выбран.';}
-  catch(error){select.value=old;$('device-status').textContent=readableError(error);}
+  const old=preferences.inputId || '',generation=session.generation,id=select.value;
+  try {stopTest();await session.switchInput(id);if(generation!==session.generation){select.value=preferences.inputId || '';return;}preferences.inputId=id;save();$('device-status').textContent='Микрофон выбран.';}
+  catch(error){if(generation===session.generation){select.value=old;$('device-status').textContent=readableError(error);}}
   finally{select.disabled=false;}
 };
 $('output-device').onchange=async e=>{
-  const select=e.target;select.disabled=true;$('device-status').textContent='';const old=preferences.outputId || '';
-  try{await session.setOutput(select.value);preferences.outputId=select.value;save();$('device-status').textContent='Устройство вывода выбрано.';}
-  catch(error){select.value=old;$('device-status').textContent=readableError(error);}finally{select.disabled=false;}
+  const select=e.target;select.disabled=true;$('device-status').textContent='';const old=preferences.outputId || '',generation=session.generation,id=select.value;
+  try{await session.setOutput(id);if(generation!==session.generation){select.value=preferences.outputId || '';return;}preferences.outputId=id;save();$('device-status').textContent='Устройство вывода выбрано.';}
+  catch(error){if(generation===session.generation){select.value=old;$('device-status').textContent=readableError(error);}}finally{select.disabled=false;}
 };
 async function updateStats(){
   try{const stats=await session.diagnostics();document.querySelector('[data-received-packets]').textContent=String(stats.packets);$('route-info').textContent=stats.routes.length?[...new Set(stats.routes)].join(' · '):current.state==='joined'?'Ожидаем звуковое соединение с другом':'Вы ещё не в звонке';}
@@ -261,6 +266,8 @@ function renderNetwork(){
   const state=current.state==='joined'?'ready':current.state==='joining' || networkChecking?'checking':relayFailed?'error':ready?'ready':networkResults.length?'error':'unknown';
   $('network-badge').dataset.state=state;
   $('network-status').textContent=current.state==='joined'?'Вы в комнате':current.state==='joining'?'Подключаемся':networkChecking?'Проверяем соединение':relayFailed?'Ретранслятор недоступен':ready?'Сервер доступен':networkResults.length?'Нужна проверка связи':'Проверить соединение';
+  if(current.state==='joined' && Number.isFinite(current.latency))$('network-status').textContent=current.latency+' мс';
+  $('network-badge').title=current.state==='joined'?'Время ответа сервера. Нажмите для проверки соединения.':'Проверить соединение';
   $('network-results').replaceChildren();
   for(const endpoint of endpoints){
     const result=networkResults.find(r=>r.host===endpoint.host);const row=document.createElement('div');row.className='network-result';row.dataset.state=result?.ok?'ready':networkChecking?'checking':result?'error':'unknown';
@@ -271,9 +278,10 @@ function renderNetwork(){
   const relayRow=document.createElement('div');relayRow.className='network-result';relayRow.dataset.relay='true';relayRow.dataset.state=relayChecking?'checking':relayResult?.ok?'ready':relayResult?'error':'unknown';
   const relayLabel=document.createElement('strong');relayLabel.textContent='Ретранслятор звонков';
   const relayDetail=document.createElement('span');relayDetail.textContent=relayChecking?'Проверяем…':relayResult?.ok?'Доступен · TURN':relayResult?'Недоступен':'Нажмите «Проверить снова»';
-  relayRow.append(relayLabel,relayDetail);$('network-results').append(relayRow);
+  relayRow.append(relayLabel,relayDetail);if(!ownRelay)$('network-results').append(relayRow);
   const code=nativeError(nativeNetwork);
   $('network-advice').textContent=networkChecking?'Проверка серверов и ретранслятора может занять до 30 секунд.':ready && relayFailed?'Сервер комнат доступен, но ретранслятор не отвечает. Между разными роутерами вход и звук могут не работать. Скопируйте отчёт для разработчика.':ready?relayResult?.ok?'Сервер комнат и ретранслятор доступны. Передачу звука между участниками проверяем уже в звонке.':'Сервер комнат доступен. Нажмите «Проверить снова», чтобы также проверить ретранслятор.':networkResults.length?networkAdvice(code):'Нажмите «Проверить снова», чтобы проверить доступ к серверам.';
+  if(ownRelay)$('network-advice').textContent=networkChecking?'Открываем тестовую комнату без включения микрофона…':ready?'Защищённое соединение и создание комнаты работают. Звук проверяем уже с участником звонка.':networkResults.length?networkAdvice(code):'Нажмите «Проверить снова», чтобы проверить голосовой сервер.';
   $('check-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
   $('repair-network').hidden=ready || !nativeNetwork.events?.some(e=>/NAME_NOT_RESOLVED|DNS_|PROXY_|TUNNEL_CONNECTION_FAILED/.test(e.code)) || !window.desktop?.repairNetwork;
   $('repair-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
@@ -283,6 +291,7 @@ function renderNetwork(){
 }
 function stopNetworkCheck(){networkRun++;networkController?.abort();networkController=null;networkChecking=false;relayChecking=false;}
 async function runNetworkCheck(clear=true,includeRelay=false){
+  if(ownRelay){includeRelay=false;relayResult=null;}
   if(current.state!=='idle' || networkRepairing)return;
   stopNetworkCheck();const run=networkRun;networkController=new AbortController();const signal=networkController.signal;
   networkChecking=true;networkResults=[];relayChecking=includeRelay;if(includeRelay)relayResult=null;renderNetwork();

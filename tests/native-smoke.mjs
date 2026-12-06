@@ -12,12 +12,26 @@ try {
   const page=await app.firstWindow();await page.getByRole('button',{name:'Создать комнату',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>typeof window.require),'undefined');
   assert.equal(await page.evaluate(async()=>(await window.desktop.getAppInfo()).version),version);
+  const window=await app.browserWindow(page);
+  await page.locator('[data-window-action="maximize"]').click();
+  assert.equal(await window.evaluate(w=>w.isMaximized()),true);
+  await page.locator('[data-window-action="maximize"]').click();
+  assert.equal(await window.evaluate(w=>w.isMaximized()),false);
+  await page.locator('[data-window-action="minimize"]').click();
+  assert.equal(await window.evaluate(w=>w.isMinimized()),true);
+  await window.evaluate(w=>{w.restore();w.focus();});
+  assert.equal(await page.evaluate(async()=>{try{await window.desktop.windowAction('invalid');return false;}catch{return true;}}),true);
   await page.getByRole('button',{name:'Проверить микрофон',exact:true}).click();
   await page.getByText('Скажите что-нибудь',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Остановить проверку',exact:true}).click();
   await page.locator('#network-badge:not([data-state="checking"])').waitFor({timeout:20000});
   await page.screenshot({path:'test-results/native-home.png'});
-  await page.getByRole('button',{name:'Обновления',exact:true}).click();
+  await page.getByLabel('Ваше имя',{exact:true}).fill('Проверка Windows');
+  await page.locator('#create-room').click();
+  await page.locator('[data-room-code]').waitFor({timeout:30000});
+  await page.locator('#leave-room').click();
+  await page.locator('#open-settings').click();
+  await page.locator('#open-updates').click();
   await page.locator('#update-title').filter({hasText:/Источник|Режим|Автообновления/}).waitFor();
   console.log('PASS: native Electron loads file UI, isolated preload works, real audio permission/capture works and update state is visible.');
 }finally{await app.close();}

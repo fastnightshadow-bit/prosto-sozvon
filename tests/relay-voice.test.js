@@ -5,6 +5,19 @@ const make=()=>new RelayVoiceSession({onChange(){},onError(){},relayUrl:'ws://12
 function media(){const track={enabled:true,stopped:false,stop(){this.stopped=true;}};return {track,getTracks:()=>[track],getAudioTracks:()=>[track]};}
 function microphone(fn){Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:fn}});}
 
+test('a server room rejection stays a room error after start cleanup',async()=>{
+  const Original=globalThis.WebSocket;
+  globalThis.WebSocket=class {
+    constructor(){queueMicrotask(()=>this.onmessage?.({data:'{"type":"error","code":"ROOM_NOT_FOUND"}'}));}
+    close(){}
+  };
+  try{
+    const session=make();
+    await assert.rejects(session.start({mode:'join',code:'a'.repeat(32),name:'Гость'}),error=>error.step==='room' && /не найдена/.test(error.message));
+    assert.equal(session.state,'idle');
+  }finally{globalThis.WebSocket=Original;}
+});
+
 test('relay roster accepts hibernation socket order and safely rejects malformed members',()=>{
   const host={id:'a'.repeat(32),name:'Host',muted:false},guest={id:'b'.repeat(32),name:'Guest',muted:false};
   assert.equal(validRelayRoster([guest,host],host.id,guest.id),true);
