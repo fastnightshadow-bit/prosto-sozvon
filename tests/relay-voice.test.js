@@ -61,3 +61,30 @@ test('a suspended or disconnected socket cannot accumulate outbound audio',async
   await session.sendFrames([{timestamp:0,data:new Uint8Array([1])}]);
   assert.equal((await session.diagnostics()).droppedPackets,1);
 });
+
+test('failed output change from an old call cannot reroute the new call',async()=>{
+  const session=make();let rejectOld;const routes=[];
+  const original={setSinkId:()=>new Promise((resolve,reject)=>rejectOld=reject),pause(){},remove(){}};
+  session.audio.set('old',original);session.outputId='old-output';
+  const pending=session.setOutput('attempted-output');session.leave();
+  session.state='joined';session.outputId='new-output';session.audio.set('new',{setSinkId:async id=>routes.push(id)});
+  rejectOld(new Error('Old device unavailable'));await pending;
+  assert.deepEqual(routes,[]);assert.equal(session.outputId,'new-output');
+});
+
+test('overlapping output changes are rejected without racing the device route',async()=>{
+  const session=make();let release;const routes=[];
+  session.audio.set('peer',{setSinkId:id=>{routes.push(id);return id==='first'?new Promise(resolve=>release=resolve):Promise.resolve();}});
+  const first=session.setOutput('first');
+  await assert.rejects(session.setOutput('second'),/Дождитесь/);
+  release();await first;assert.deepEqual(routes,['first']);assert.equal(session.outputId,'first');
+});
+
+test('a participant joining during an output change receives the selected device',async()=>{
+  const session=make();let release;const routes=[];session.outputId='previous';
+  session.audio.set('first',{setSinkId:()=>new Promise(resolve=>release=resolve)});
+  const pending=session.setOutput('selected');
+  session.audio.set('new-peer',{setSinkId:async id=>routes.push(id)});
+  release();await pending;
+  assert.deepEqual(routes,['selected']);assert.equal(session.outputId,'selected');
+});

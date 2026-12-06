@@ -44,11 +44,23 @@ try {
   await bob.evaluate(()=>session.setMuted(false));await bob.waitForFunction(async old=>(await session.diagnostics()).sentPackets>old,sent);
   await bob.evaluate(()=>session.setDeafened(true));assert.equal(await bob.evaluate(()=>[...session.audio.values()].every(audio=>audio.muted)),true);
   await bob.evaluate(()=>session.setDeafened(false));assert.equal(await bob.evaluate(()=>[...session.audio.values()].every(audio=>!audio.muted)),true);
+  // A room member knows the room key. Even authenticated corrupt Opus must not
+  // be able to close the host's session or interrupt the other audio direction.
+  await bob.evaluate(()=>session.engine.setMuted(true));await bob.waitForFunction(()=>!session.sending);
+  await bob.evaluate(()=>session.sendFrames([{timestamp:1000000000,data:new Uint8Array([0xff])}]));
+  await alice.waitForFunction(async()=>(await session.diagnostics()).decoderErrors===1);
+  assert.equal(await alice.evaluate(()=>session.state),'joined');
+  const beforeCorrupt=await bob.evaluate(async()=>(await session.diagnostics()).decodedFrames);
+  await bob.waitForFunction(async before=>(await session.diagnostics()).decodedFrames>before,beforeCorrupt);
+  await bob.evaluate(()=>session.leave());await alice.waitForFunction(()=>session.members.length===1);
+  await bob.evaluate(code=>session.start({mode:'join',name:'Борис',code}),code);
+  const beforeRecovery=await alice.evaluate(async()=>(await session.diagnostics()).nonzeroSamples);
+  await alice.waitForFunction(async before=>(await session.diagnostics()).nonzeroSamples>before+1000,beforeRecovery);
   const oldTracks=await alice.evaluate(()=>{window.previousTracks=session.stream.getTracks();session.leave();return previousTracks.every(track=>track.readyState==='ended');});assert.equal(oldTracks,true);
   await bob.waitForFunction(()=>session.state==='idle' && errors.some(error=>error.includes('Создатель')));
   assert.equal(await alice.locator('audio').count(),0);assert.equal(await bob.locator('audio').count(),0);
   const missing=await bob.evaluate(async()=>{try{await session.start({mode:'join',code:'f'.repeat(32),name:'Борис'});return '';}catch(error){return error.message;}});assert.match(missing,/не найдена/);
   assert.deepEqual(pageErrors,[]);
   console.log(JSON.stringify({relayUrl,results},null,2));
-  console.log('PASS: both clients encoded, encrypted, relayed, decrypted, decoded and played nonzero audio; mute survives microphone switching; deafen, cleanup and missing-room errors work.');
+  console.log('PASS: both clients encoded, encrypted, relayed, decrypted, decoded and played nonzero audio; mute survives microphone switching; deafen, corrupt-peer isolation/rejoin, cleanup and missing-room errors work.');
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

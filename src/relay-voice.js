@@ -32,7 +32,7 @@ export function validRelayRoster(members,hostId,selfId){
 
 export class RelayVoiceSession {
   constructor({onChange=()=>{},onError=()=>{},relayUrl=config.voiceRelayUrl}={}){
-    this.onChange=onChange;this.onError=onError;this.relayUrl=relayUrl;this.state='idle';this.generation=0;this.members=[];this.audio=new Map();
+    this.onChange=onChange;this.onError=onError;this.relayUrl=relayUrl;this.state='idle';this.generation=0;this.members=[];this.audio=new Map();this.audioReady=new WeakMap();
     this.stream=null;this.muted=false;this.deafened=false;this.stats={packets:0,bytes:0,sentPackets:0,droppedPackets:0,rejectedPackets:0};
   }
   snapshot(){return {state:this.state,code:this.code,selfId:this.selfId,isHost:this.isHost,members:this.members.map(member=>({...member,connected:this.state==='joined' && this.socket?.readyState===1})),stream:this.stream,step:this.step,muted:this.muted,deafened:this.deafened,latency:this.latency??null,joinedAt:this.joinedAt??null,signalingHost:this.state==='joined'?new URL(this.relayUrl).hostname:null};}
@@ -50,7 +50,7 @@ export class RelayVoiceSession {
       if(!this.isHost){this.step='microphone';this.emit();this.stream=await waitActive(navigator.mediaDevices.getUserMedia(microphoneConstraints(inputId)),signal,stopStream);}
       this.stream.getAudioTracks().forEach(track=>track.enabled=!this.muted);this.watchMic();
       this.step='audio';this.emit();
-      const engine=new RelayAudio({onFrames:frames=>{if(generation===this.generation)this.sendFrames(frames);},onError:error=>{if(generation===this.generation)this.fail(error);}});
+      const engine=new RelayAudio({onFrames:frames=>{if(generation===this.generation)this.sendFrames(frames);},onError:error=>{if(generation===this.generation)this.fail(error);},onPeerError:()=>{if(generation===this.generation)this.onError('Звук одного участника повреждён и отключён. Попросите его войти в комнату снова.');}});
       this.engine=engine;engine.setMuted(this.muted);await waitActive(engine.start(this.stream),signal,()=>engine.close());
       signal.throwIfAborted();if(generation!==this.generation)return;
       this.state='joined';this.joinedAt=Date.now();this.step='';this.applyRoster(this.members);this.sendControl({type:'status',muted:this.muted});
@@ -95,7 +95,8 @@ export class RelayVoiceSession {
       try {
         const audio=new Audio();audio.autoplay=true;audio.setAttribute('aria-hidden','true');audio.srcObject=this.engine.addPeer(member.id);audio.muted=this.deafened;
         this.audio.set(member.id,audio);document.body.append(audio);const generation=this.generation;
-        (async()=>{if(audio.setSinkId)await audio.setSinkId(this.outputId || '');if(generation!==this.generation || this.audio.get(member.id)!==audio)return;await audio.play();})().catch(()=>{if(generation===this.generation)this.onError('Не удалось включить звук. Проверьте выбранное устройство вывода.');});
+        const ready=(async()=>{if(audio.setSinkId)await audio.setSinkId(this.outputId || '');if(generation!==this.generation || this.audio.get(member.id)!==audio)return;await audio.play();})().catch(()=>{if(generation===this.generation)this.onError('Не удалось включить звук. Проверьте выбранное устройство вывода.');});
+        this.audioReady.set(audio,ready);
       }catch(error){this.fail(error);return;}
     }
     this.emit();
@@ -153,9 +154,27 @@ export class RelayVoiceSession {
     finally{if(generation===this.generation)this.switchingInput=false;}
   }
   async setOutput(id){
-    const previous=this.outputId,generation=this.generation;
-    try {for(const audio of this.audio.values())if(audio.setSinkId)await audio.setSinkId(id);if(generation===this.generation)this.outputId=id;}
-    catch(error){for(const audio of this.audio.values())if(audio.setSinkId)await audio.setSinkId(previous || '').catch(()=>{});throw error;}
+    if(this.switchingOutput)throw new Error('Дождитесь смены устройства вывода.');
+    this.switchingOutput=true;
+    const previous=this.outputId,generation=this.generation,audios=[...this.audio.values()];
+    const active=()=>generation===this.generation;
+    try {
+      for(const audio of audios){
+        if(!active())return;
+        const ready=this.audioReady.get(audio);if(ready)await ready;
+        if(!active())return;
+        if(audio.setSinkId)await audio.setSinkId(id);
+        if(!active())return;
+        // A roster update may add peers while a device operation is pending.
+        // Reconcile those concrete elements before committing the new default.
+        for(const current of this.audio.values())if(!audios.includes(current))audios.push(current);
+      }
+      if(active())this.outputId=id;
+    }catch(error){
+      if(!active())return;
+      for(const audio of audios){if(!active())return;if(audio.setSinkId)await audio.setSinkId(previous || '').catch(()=>{});}
+      if(active())throw error;
+    }finally{if(active())this.switchingOutput=false;}
   }
   async diagnostics(){return {...this.stats,...this.engine?.stats,routes:this.state==='joined'?['Собственный голосовой ретранслятор']:[],latency:this.latency??null};}
   removeAudio(id){const audio=this.audio.get(id);if(audio){audio.pause();audio.srcObject=null;audio.remove();this.audio.delete(id);}}
@@ -163,7 +182,7 @@ export class RelayVoiceSession {
     this.generation++;this.state='idle';this.controller?.abort(stopped());this.controller=null;clearInterval(this.heartbeat);
     if(this.socket){this.socket.onopen=null;this.socket.onmessage=null;this.socket.onerror=null;this.socket.onclose=null;this.socket.close();this.socket=null;}
     this.engine?.close();this.engine=null;for(const id of this.audio.keys())this.removeAudio(id);
-    stopStream(this.stream);stopStream(this.previousStream);this.stream=null;this.previousStream=null;this.switchingInput=false;
+    stopStream(this.stream);stopStream(this.previousStream);this.stream=null;this.previousStream=null;this.switchingInput=false;this.switchingOutput=false;
     this.members=[];this.code='';this.selfId=null;this.hostId=null;this.key=null;this.replay=null;this.joinedAt=null;this.latency=null;this.pingAt=null;this.muted=false;this.deafened=false;this.step='';this.emit();
   }
 }

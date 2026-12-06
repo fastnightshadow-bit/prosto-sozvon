@@ -3,9 +3,9 @@ const encoderConfig={...codec,bitrate:24000,opus:{format:'opus',frameDuration:20
 const codecUnavailable=()=>new Error('Эта версия приложения не поддерживает голосовой кодек. Установите свежую версию.');
 
 export class RelayAudio {
-  constructor({onFrames,onError}){
-    this.onFrames=onFrames;this.onError=onError;this.peers=new Map();this.frames=[];this.closed=false;this.muted=false;
-    this.stats={decodedFrames:0,decodedSamples:0,nonzeroSamples:0,droppedFrames:0};
+  constructor({onFrames,onError,onPeerError=()=>{}}){
+    this.onFrames=onFrames;this.onError=onError;this.onPeerError=onPeerError;this.peers=new Map();this.frames=[];this.closed=false;this.muted=false;
+    this.stats={decodedFrames:0,decodedSamples:0,nonzeroSamples:0,droppedFrames:0,decoderErrors:0};
   }
   async start(stream){
     if(typeof AudioEncoder==='undefined' || typeof AudioDecoder==='undefined' || typeof AudioWorkletNode==='undefined')throw codecUnavailable();
@@ -61,25 +61,34 @@ export class RelayAudio {
     try {
       peer.decoder=new AudioDecoder({output:frame=>{
         try {
-          if(this.closed || this.peers.get(id)!==peer)return;
+          if(this.closed || peer.failed || this.peers.get(id)!==peer)return;
           const samples=new Float32Array(frame.numberOfFrames);frame.copyTo(samples,{planeIndex:0,format:'f32-planar'});
           this.stats.decodedFrames++;this.stats.decodedSamples+=samples.length;
           for(const sample of samples)if(Math.abs(sample)>0.0001)this.stats.nonzeroSamples++;
           node.port.postMessage({samples},[samples.buffer]);
-        }catch{this.reportError();}finally{frame.close();}
-      },error:()=>this.reportError()});
+        }catch{this.disablePeer(id,peer);}finally{frame.close();}
+      },error:()=>this.disablePeer(id,peer)});
       peer.decoder.configure(codec);return destination.stream;
     }catch(error){this.removePeer(id);throw error;}
   }
   receive(id,frames){
-    const peer=this.peers.get(id);if(!peer || this.closed)return;
+    const peer=this.peers.get(id);if(!peer || peer.failed || this.closed)return;
     for(const frame of frames){
       if(frame.timestamp<=peer.lastTimestamp || peer.decoder.decodeQueueSize>20){this.stats.droppedFrames++;continue;}
       try {
         peer.decoder.decode(new EncodedAudioChunk({type:'key',timestamp:frame.timestamp,duration:20000,data:frame.data}));
         peer.lastTimestamp=frame.timestamp;
-      }catch{this.reportError();return;}
+      }catch{this.disablePeer(id,peer);return;}
     }
+  }
+  disablePeer(id,peer){
+    if(this.closed || peer.failed || this.peers.get(id)!==peer)return;
+    // Authenticated room members can still send corrupt Opus. Quarantine their
+    // decoder until they rejoin; never let a remote codec error end the room.
+    peer.failed=true;this.stats.decoderErrors++;
+    if(peer.decoder?.state!=='closed')peer.decoder?.close();
+    peer.node.port.postMessage({type:'clear'});
+    this.onPeerError(id);
   }
   removePeer(id){
     const peer=this.peers.get(id);if(!peer)return;this.peers.delete(id);
