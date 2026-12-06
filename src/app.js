@@ -1,85 +1,176 @@
 import {VoiceSession} from './voice.js';
 import {formatCode} from './protocol.js';
+import {callDuration,participantLabel,parseContacts,saveContact} from './ui-state.js';
 import {readableError,microphoneConstraints} from './audio.js';
 import {signalingEndpoints,probeEndpoint,networkAdvice,makeNetworkReport,nativeError} from './network.js';
 import {probeRelay} from './relay-probe.js';
 
 const $=id=>document.getElementById(id);
-const icon=(name)=>`<svg><use href="#i-${name}"/></svg>`;
+const icon=name=>'<svg aria-hidden="true"><use href="#i-'+name+'"/></svg>';
+const avatars=['statue','profile','orbit','cat'];
 let preferences;
 try {preferences=JSON.parse(localStorage.getItem('sozvon-preferences')||'{}');}catch{preferences={};}
+if(!preferences || typeof preferences!=='object' || Array.isArray(preferences))preferences={};
 let current={state:'idle',members:[]},testStream=null,testTimeout=null,meterStream=null,meterContext=null,meterFrame=null,toastTimeout=null,statsTimer=null;
+let callStartedAt=null,callTimer=null,meterSyncAt=0;
+const meterNodes=new Map(),participantElements=new Map();
 let networkResults=[],nativeNetwork={},networkChecking=false,networkController=null,networkRun=0,joinRequest=0,lastFailureStep='',networkRepairing=false;
 let relayResult=null,relayChecking=false;
 const endpoints=signalingEndpoints(__CONFIG__);
 const session=new VoiceSession({onChange:render,onError:showError});
-$('nickname').value=preferences.name || '';
+$('nickname').value=typeof preferences.name==='string'?preferences.name:'';
 
 function save(){try{localStorage.setItem('sozvon-preferences',JSON.stringify(preferences));}catch{}}
 function showError(message){$('alert-message').textContent=message;$('alert').hidden=false;}
 function toast(message){clearTimeout(toastTimeout);$('toast').textContent=message;$('toast').hidden=false;toastTimeout=setTimeout(()=>$('toast').hidden=true,3000);}
 function setIcon(button,name){button.querySelector('use').setAttribute('href','#i-'+name);}
-
+function portrait(name){return '<svg class="portrait" aria-hidden="true"><use href="#avatar-'+name+'"/></svg>';}
+function selfAvatar(){return avatars.includes(preferences.avatar)?preferences.avatar:'statue';}
+function renderProfile(){
+  $('profile-name').textContent=preferences.name || 'Это вы';
+  $('profile-avatar').innerHTML=portrait(selfAvatar());
+  $('choose-avatar').querySelector('.portrait use').setAttribute('href','#avatar-'+selfAvatar());
+  for(const button of document.querySelectorAll('[data-avatar]'))button.setAttribute('aria-pressed',String(button.dataset.avatar===selfAvatar()));
+}
+function updateCallTime(){
+  $('call-duration').textContent=callDuration(callStartedAt===null?0:Date.now()-callStartedAt);
+  $('call-duration').dateTime='PT'+Math.max(0,Math.floor((callStartedAt===null?0:Date.now()-callStartedAt)/1000))+'S';
+}
+function renderParticipants(snapshot){
+  const ids=new Set(snapshot.members.map(p=>p.id));
+  for(const [id,card] of participantElements)if(!ids.has(id)){card.remove();participantElements.delete(id);}
+  $('participants').dataset.count=String(snapshot.members.length);
+  $('participants').classList.toggle('many',snapshot.members.length>4);
+  snapshot.members.forEach((p,index)=>{
+    const self=p.id===snapshot.selfId;
+    let card=participantElements.get(p.id);
+    if(!card){
+      card=document.createElement('div');card.className='participant';card.dataset.participantId=p.id;
+      card.innerHTML='<div class="participant-avatar"><span class="participant-badge">'+icon('mic')+'</span></div><div class="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><strong class="participant-name"><span></span></strong><span class="participant-status"></span>';
+      participantElements.set(p.id,card);$('participants').append(card);
+    }
+    card.dataset.participantName=p.name;card.dataset.muted=String(p.muted);card.dataset.peerState=self?'self':p.connected?'connected':'connecting';
+    if(p.muted)card.dataset.speaking='false';
+    const avatar=card.querySelector('.participant-avatar'),choice=self?selfAvatar():avatars[index%avatars.length];
+    if(avatar.dataset.avatar!==choice){
+      avatar.querySelector('.portrait')?.remove();avatar.insertAdjacentHTML('afterbegin',portrait(choice));avatar.dataset.avatar=choice;
+    }
+    const name=card.querySelector('.participant-name');name.firstElementChild.textContent=p.name;
+    name.querySelector('svg')?.remove();name.querySelector('.participant-self')?.remove();
+    if(index===0){name.insertAdjacentHTML('beforeend',icon('crown'));name.lastElementChild.setAttribute('aria-label','Создатель комнаты');}
+    if(self){const you=document.createElement('small');you.className='participant-self';you.textContent='вы';name.append(you);}
+    card.querySelector('.participant-status').textContent=p.muted?'Микрофон выключен':self?'Ваш микрофон включён':p.connected?'На связи':'Соединяем звук…';
+    setIcon(card.querySelector('.participant-badge'),p.muted?'micoff':'mic');
+    card.querySelector('.participant-badge').title=p.muted?'Микрофон выключен':'Микрофон включён';
+  });
+}
 function render(snapshot) {
-  current=snapshot;
-  window.desktop?.setInCall(snapshot.state!=='idle');
+  const wasJoined=current.state==='joined';current=snapshot;
+  window.desktop?.setInCall?.(snapshot.state!=='idle');
   const joined=snapshot.state==='joined';
+  document.body.dataset.callState=snapshot.state;
+  if(joined && !wasJoined){
+    callStartedAt=Number.isFinite(snapshot.joinedAt)?snapshot.joinedAt:Date.now();
+    clearInterval(callTimer);callTimer=setInterval(updateCallTime,1000);updateCallTime();
+  }else if(!joined){clearInterval(callTimer);callTimer=null;callStartedAt=null;updateCallTime();}
   if(joined && snapshot.signalingHost)networkResults=networkResults.filter(r=>r.host!==snapshot.signalingHost).concat({host:snapshot.signalingHost,ok:true,code:'OPEN'});
   $('lobby').hidden=snapshot.state!=='idle';$('joining').hidden=snapshot.state!=='joining';$('room').hidden=!joined;
-  $('page-title').innerHTML=joined?'Все свои. <span>Все рядом.</span>':'Свои люди.<br><span>На одной волне.</span>';
-  $('page-subtitle').textContent=joined?'Разговор начинается с простого «привет».':snapshot.state==='joining'?'Готовим место для вашего разговора.':'Создайте комнату, позовите друзей — и просто говорите.';
+  $('page-title').textContent=joined?(snapshot.members.length>2?'Групповой звонок':snapshot.members.length===1?'Ваша комната':'Голосовой звонок'):snapshot.state==='joining'?'Скоро будем рядом':'Ближе. Даже на расстоянии.';
+  $('page-subtitle').hidden=joined;$('call-meta').hidden=!joined;
+  $('page-subtitle').textContent=snapshot.state==='joining'?'Готовим место для вашего разговора.':'Ваши люди. Ваш голос. Ваше пространство.';
   const steps={microphone:['Проверяем микрофон','Разрешите доступ, если Windows об этом спросит.'],routing:['Готовим соединение','Получаем актуальные настройки ретранслятора.'],signaling:['Находим сервер','Устанавливаем защищённое соединение.'],fallback:['Пробуем резервный путь','Основной сервер не ответил. Ничего переключать не нужно.'],room:['Входим к друзьям','Соединяем участников. В сложной сети это может занять до 50 секунд.']};
   const step=steps[snapshot.step] || steps.signaling;
   $('joining-title').textContent=step[0];$('joining-description').textContent=step[1];
   for(const [id,active] of [['step-mic',snapshot.step==='microphone'],['step-server',['routing','signaling','fallback'].includes(snapshot.step)],['step-room',snapshot.step==='room']])$(id).classList.toggle('active',active);
-  $('nav-count').textContent=snapshot.members.length;
-  $('profile-name').textContent=preferences.name || 'Это вы';
-  $('profile-avatar').textContent=(preferences.name || '?').slice(0,1).toUpperCase();
+  $('nav-count').textContent=snapshot.members.length;renderProfile();
   $('profile-status').textContent=joined?'В голосовой комнате':snapshot.state==='joining'?'Подключаемся…':'Ещё не в комнате';
   $('test-mic').hidden=snapshot.state!=='idle';
   $('connection-label').textContent=joined?'Состояние звонка':'О соединении';
-  $('sound-title').textContent=joined?(snapshot.muted?'Микрофон выключен':'Ваш микрофон включён'):testStream?'Скажите что-нибудь':'Пусть вас будет слышно';
-  $('sound-subtitle').textContent=joined?(snapshot.deafened?'Звук в наушниках выключен':'Эхоподавление и шумоподавление включены'):testStream?'Звук остаётся только на вашем устройстве':'Проверьте микрофон перед разговором';
+  $('sound-title').textContent=testStream?'Скажите что-нибудь':'Ваш голос — главное';
+  $('sound-subtitle').textContent=testStream?'Звук остаётся на вашем устройстве':'Проверьте микрофон перед звонком';
   if(joined){
-    $('active-code').textContent=formatCode(snapshot.code);$('active-code').dataset.roomCode=snapshot.code;
-    $('participant-count').textContent=snapshot.members.length+' / 8';
+    $('active-code').textContent=formatCode(snapshot.code);$('room').dataset.roomCode=snapshot.code;
+    $('participant-count').textContent=participantLabel(snapshot.members.length);
     $('room-status').textContent=snapshot.isHost?'Вы создатель. При вашем выходе комната закроется.':'Комната открыта, пока её создатель в сети.';
     $('empty-room').hidden=snapshot.members.length>1;
-    $('participants').replaceChildren();
-    for(const p of snapshot.members){
-      const self=p.id===snapshot.selfId;
-      const card=document.createElement('div');card.className='participant';card.dataset.participantName=p.name;card.dataset.muted=String(p.muted);card.dataset.peerState=self?'self':p.connected?'connected':'connecting';
-      const avatar=document.createElement('div');avatar.className='participant-avatar';avatar.textContent=p.name.slice(0,2).toUpperCase();
-      const name=document.createElement('strong');name.textContent=p.name+(self?' · вы':'');
-      const status=document.createElement('span');status.className='participant-status';status.textContent=p.muted?'Микрофон выключен':self?'Готовы говорить':p.connected?'На связи':'Соединяем звук…';
-      card.append(avatar,name,status);
-      if(p.muted){const badge=document.createElement('span');badge.className='participant-badge';badge.innerHTML=icon('micoff');card.append(badge);}
-      $('participants').append(card);
-    }
-    $('mute').classList.toggle('active',snapshot.muted);$('mute').setAttribute('aria-label',snapshot.muted?'Включить микрофон':'Выключить микрофон');setIcon($('mute'),snapshot.muted?'micoff':'mic');
-    $('deafen').classList.toggle('active',snapshot.deafened);$('deafen').setAttribute('aria-label',snapshot.deafened?'Включить звук':'Выключить звук');
-  }else $('active-code').removeAttribute('data-room-code');
+    renderParticipants(snapshot);
+    $('mute').classList.toggle('active',snapshot.muted);$('mute').setAttribute('aria-pressed',String(snapshot.muted));$('mute').setAttribute('aria-label',snapshot.muted?'Включить микрофон':'Выключить микрофон');setIcon($('mute'),snapshot.muted?'micoff':'mic');
+    $('deafen').classList.toggle('active',snapshot.deafened);$('deafen').setAttribute('aria-pressed',String(snapshot.deafened));$('deafen').setAttribute('aria-label',snapshot.deafened?'Включить звук':'Выключить звук');setIcon($('deafen'),snapshot.deafened?'volumeoff':'volume');
+  }else{
+    $('room').removeAttribute('data-room-code');$('active-code').textContent='';
+    $('invite-dialog').close();
+    $('participants').replaceChildren();participantElements.clear();
+  }
   setMeter(snapshot.stream || testStream);
   renderNetwork();
 }
-
-function setMeter(stream) {
-  if(meterStream===stream)return;
-  cancelAnimationFrame(meterFrame);meterContext?.close().catch(()=>{});meterContext=null;meterStream=stream;
-  const bars=[...document.querySelectorAll('.mic-meter i')];bars.forEach(b=>b.classList.remove('lit'));
-  if(!stream)return;
-  meterContext=new AudioContext();
-  const analyser=meterContext.createAnalyser();analyser.fftSize=256;
-  meterContext.createMediaStreamSource(stream).connect(analyser);
-  const values=new Uint8Array(analyser.fftSize);
-  const loop=()=>{
-    analyser.getByteTimeDomainData(values);
-    const rms=Math.sqrt(values.reduce((n,x)=>n+((x-128)/128)**2,0)/values.length);
-    const level=Math.min(10,Math.round(rms*60));
-    bars.forEach((bar,i)=>bar.classList.toggle('lit',i<level && !current.muted));meterFrame=requestAnimationFrame(loop);
-  };loop();
+function stopMeters(){
+  cancelAnimationFrame(meterFrame);meterFrame=null;
+  for(const entry of meterNodes.values()){entry.source.disconnect();entry.analyser.disconnect();if(entry.captured)entry.stream.getTracks().forEach(track=>track.stop());}
+  meterNodes.clear();meterContext?.close().catch(()=>{});meterContext=null;meterStream=null;
+  document.querySelectorAll('.mic-meter i').forEach(bar=>bar.classList.remove('lit'));
 }
-
+function syncMeters(){
+  if(!meterContext)return;
+  const wanted=new Map();
+  if(meterStream)wanted.set('self',{stream:meterStream});
+  if(current.state==='joined')for(const [id,audio] of session.audio){
+    let stream=audio.srcObject;
+    if(!stream?.getAudioTracks){
+      const old=meterNodes.get(id);
+      stream=old?.audio===audio?old.stream:audio.captureStream?.();
+      if(stream?.getAudioTracks().length)wanted.set(id,{stream,audio,captured:true});
+    }else wanted.set(id,{stream,audio});
+  }
+  for(const [id,entry] of meterNodes){
+    if(wanted.get(id)?.stream===entry.stream)continue;
+    entry.source.disconnect();entry.analyser.disconnect();if(entry.captured)entry.stream.getTracks().forEach(track=>track.stop());meterNodes.delete(id);
+  }
+  for(const [id,entry] of wanted){
+    if(meterNodes.has(id) || !entry.stream.getAudioTracks().length)continue;
+    try{
+      const source=meterContext.createMediaStreamSource(entry.stream),analyser=meterContext.createAnalyser();
+      analyser.fftSize=256;analyser.smoothingTimeConstant=.65;source.connect(analyser);
+      meterNodes.set(id,{...entry,source,analyser,values:new Uint8Array(analyser.fftSize),frequencies:new Uint8Array(analyser.frequencyBinCount),lastVoice:0});
+    }catch{/* A detached remote stream must not interrupt the call UI. */}
+  }
+}
+function setMeter(stream){
+  meterStream=stream;
+  if(!stream && current.state!=='joined'){stopMeters();return;}
+  if(!meterContext){
+    try{meterContext=new AudioContext();void meterContext.resume().catch(()=>{});}catch{return;}
+  }
+  syncMeters();
+  if(meterFrame!==null)return;
+  const bars=[...document.querySelectorAll('.mic-meter i')];
+  const loop=now=>{
+    if(!meterContext)return;
+    if(now-meterSyncAt>400){syncMeters();meterSyncAt=now;}
+    for(const [id,entry] of meterNodes){
+      entry.analyser.getByteTimeDomainData(entry.values);
+      const rms=Math.sqrt(entry.values.reduce((sum,value)=>sum+((value-128)/128)**2,0)/entry.values.length);
+      const self=id==='self',member=self?current.members.find(p=>p.id===current.selfId):current.members.find(p=>p.id===id);
+      const silent=self?current.muted:member?.muted || current.deafened;
+      const level=silent?0:Math.min(1,rms*8);
+      if(self)bars.forEach((bar,index)=>bar.classList.toggle('lit',index<Math.round(level*10)));
+      const card=participantElements.get(self?current.selfId:id);
+      if(!card)continue;
+      if(level>.075)entry.lastVoice=now;
+      const speaking=!silent && level>0 && now-entry.lastVoice<180;
+      card.dataset.speaking=String(speaking);
+      if(speaking){
+        entry.analyser.getByteFrequencyData(entry.frequencies);
+        card.querySelectorAll('.voice-wave i').forEach((bar,index)=>{
+          const frequency=entry.frequencies[2+index*4]/255;
+          bar.style.transform='scaleY('+Math.max(.15,Math.min(1,frequency*.8+level*.6))+')';
+        });
+      }
+    }
+    meterFrame=requestAnimationFrame(loop);
+  };
+  meterFrame=requestAnimationFrame(loop);
+}
 function stopTest(){clearTimeout(testTimeout);testStream?.getTracks().forEach(t=>t.stop());testStream=null;$('test-mic').textContent='Проверить микрофон';setMeter(session.stream);}
 async function start(mode) {
   if(current.state!=='idle' || networkRepairing)return;
@@ -103,7 +194,7 @@ async function start(mode) {
 }
 $('create-room').onclick=()=>start('create');$('join-room').onclick=()=>start('join');
 $('room-code').addEventListener('keydown',e=>{if(e.key==='Enter')start('join');});
-$('nickname').addEventListener('input',()=>{preferences.name=$('nickname').value;save();$('profile-name').textContent=preferences.name||'Это вы';$('profile-avatar').textContent=(preferences.name||'?').slice(0,1).toUpperCase();});
+$('nickname').addEventListener('input',()=>{preferences.name=$('nickname').value;save();renderProfile();});
 $('cancel-join').onclick=()=>{joinRequest++;session.leave();};$('leave-room').onclick=()=>{session.leave();toast('Вы вышли из комнаты');};
 $('mute').onclick=()=>session.setMuted(!current.muted);$('deafen').onclick=()=>session.setDeafened(!current.deafened);
 $('copy-code').onclick=async()=>{
@@ -138,8 +229,10 @@ async function refreshDevices(requestPermission=false) {
   } catch(error){$('device-status').textContent=readableError(error);}
   finally{temporary?.getTracks().forEach(t=>t.stop());}
 }
-function settings(){$('settings-dialog').showModal();refreshDevices();}
-$('open-settings').onclick=settings;$('sound-settings').onclick=settings;$('refresh-devices').onclick=()=>refreshDevices(true);
+function closeDialogs(){for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();}
+function openDialog(id){closeDialogs();$(id).showModal();}
+function settings(){openDialog('settings-dialog');refreshDevices();}
+$('open-settings').onclick=settings;$('sound-settings').onclick=settings;$('choose-avatar').onclick=settings;$('refresh-devices').onclick=()=>refreshDevices(true);
 $('input-device').onchange=async e=>{
   const select=e.target;select.disabled=true;$('device-status').textContent='';
   const old=preferences.inputId || '';
@@ -156,11 +249,11 @@ async function updateStats(){
   try{const stats=await session.diagnostics();document.querySelector('[data-received-packets]').textContent=String(stats.packets);$('route-info').textContent=stats.routes.length?[...new Set(stats.routes)].join(' · '):current.state==='joined'?'Ожидаем звуковое соединение с другом':'Вы ещё не в звонке';}
   catch{$('route-info').textContent='Соединение завершено';}
 }
-$('connection-info').onclick=()=>{$('info-dialog').showModal();updateStats();statsTimer=setInterval(updateStats,1000);};
+$('connection-info').onclick=()=>{openDialog('info-dialog');updateStats();statsTimer=setInterval(updateStats,1000);};
 $('info-dialog').addEventListener('close',()=>clearInterval(statsTimer));
 for(const button of document.querySelectorAll('.close-dialog'))button.onclick=()=>button.closest('dialog').close();
 for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)dialog.close();}});
-window.addEventListener('beforeunload',()=>{joinRequest++;stopNetworkCheck();stopTest();session.leave();});
+window.addEventListener('beforeunload',()=>{joinRequest++;stopNetworkCheck();stopTest();session.leave();stopMeters();clearInterval(callTimer);clearInterval(statsTimer);});
 
 function renderNetwork(){
   const ready=networkResults.some(r=>r.ok);
@@ -205,8 +298,8 @@ async function runNetworkCheck(clear=true,includeRelay=false){
   if(results.some(r=>r.ok) && ['signaling','fallback'].includes(lastFailureStep))$('alert').hidden=true;
   renderNetwork();
 }
-function openNetwork(){$('network-dialog').showModal();renderNetwork();if(!networkResults.length && !networkChecking)void runNetworkCheck(false);}
-for(const id of ['open-network','network-badge','error-network'])$(id).onclick=openNetwork;
+function openNetwork(){openDialog('network-dialog');renderNetwork();if(!networkResults.length && !networkChecking)void runNetworkCheck(false);}
+for(const id of ['open-network','network-badge','error-network','dock-network'])$(id).onclick=openNetwork;
 $('check-network').onclick=()=>runNetworkCheck(true,true);
 $('copy-network-report').onclick=async()=>{
   try{
@@ -250,10 +343,60 @@ function renderUpdate(state){
   $('check-updates').disabled=['unconfigured','development','portable','checking','downloading','downloaded'].includes(state.status);
   $('update-progress').hidden=state.status!=='downloading';$('update-progress').firstElementChild.style.width=(state.progress||0)+'%';
 }
-$('open-updates').onclick=()=>$('updates-dialog').showModal();
+$('open-updates').onclick=()=>openDialog('updates-dialog');
 $('check-updates').onclick=async()=>{try{renderUpdate(await window.desktop.checkUpdates());}catch{renderUpdate({...updateState,status:'error'});}};
 $('install-update').onclick=async()=>{try{const result=await window.desktop.installUpdate();if(!result.ok)toast(result.message);}catch{toast('Не удалось запустить обновление. Попробуйте после перезапуска.');}};
 if(window.desktop?.getAppInfo){window.desktop.onUpdate(renderUpdate);window.desktop.getAppInfo().then(info=>renderUpdate(info.updates)).catch(()=>renderUpdate({status:'error'}));}
 else renderUpdate({status:'development'});
+// Contacts contain only invitations saved on this device, with no presence claims.
+let contacts=[];
+try{contacts=parseContacts(localStorage.getItem('callo-contacts'));}catch{}
+function persistContacts(next){
+  try{localStorage.setItem('callo-contacts',JSON.stringify(next));contacts=next;renderContacts();return true;}
+  catch{$('contact-status').textContent='Не удалось сохранить контакты на этом устройстве.';return false;}
+}
+function renderContacts(){
+  const list=$('contacts-list');list.replaceChildren();
+  if(!contacts.length){const empty=document.createElement('p');empty.className='contacts-empty';empty.textContent='Здесь пока никого нет. Сохраните приглашение друга ниже.';list.append(empty);return;}
+  for(const contact of contacts){
+    const row=document.createElement('div');row.className='contact-row';
+    const avatar=document.createElement('div');avatar.className='contact-avatar';avatar.textContent=contact.name.slice(0,1).toUpperCase();
+    const details=document.createElement('div');details.className='contact-details';
+    const name=document.createElement('strong');name.textContent=contact.name;
+    const note=document.createElement('span');note.textContent='Сохранённое приглашение';details.append(name,note);
+    const join=document.createElement('button');join.className='icon-button';join.innerHTML=icon('phone');join.setAttribute('aria-label','Войти к '+contact.name);join.title=current.state==='idle'?'Войти в комнату':'Сначала завершите текущий звонок';join.disabled=current.state!=='idle';
+    join.onclick=()=>{if(current.state!=='idle')return;$('room-code').value=contact.code;closeDialogs();if(!$('nickname').value.trim()){$('nickname').focus();toast('Введите своё имя перед звонком.');return;}void start('join');};
+    const remove=document.createElement('button');remove.className='icon-button';remove.innerHTML=icon('trash');remove.setAttribute('aria-label','Удалить контакт '+contact.name);remove.title='Удалить контакт';remove.onclick=()=>persistContacts(contacts.filter(item=>item.code!==contact.code));
+    row.append(avatar,details,join,remove);list.append(row);
+  }
+}
+$('open-contacts').onclick=()=>{renderContacts();$('contact-status').textContent='';openDialog('contacts-dialog');};
+$('contact-form').onsubmit=event=>{
+  event.preventDefault();
+  try{const next=saveContact(contacts,$('contact-name').value,$('contact-code').value);if(persistContacts(next)){$('contact-form').reset();$('contact-status').textContent='Контакт сохранён на этом устройстве.';}}
+  catch(error){$('contact-status').textContent=error.message;}
+};
+for(const button of document.querySelectorAll('[data-avatar]'))button.onclick=()=>{preferences.avatar=button.dataset.avatar;save();renderProfile();if(current.state==='joined')renderParticipants(current);};
+for(const id of ['invite-friends','empty-invite'])$(id).onclick=()=>{if(current.state==='joined')openDialog('invite-dialog');};
+for(const id of ['nav-call','home'])$(id).onclick=()=>{closeDialogs();if(current.state==='idle')$('nickname').focus();};
+for(const [id,nav] of [['contacts-dialog','open-contacts'],['settings-dialog','open-settings']]){
+  $(id).addEventListener('close',()=>{$(nav).classList.remove('selected');$('nav-call').classList.add('selected');$('nav-call').setAttribute('aria-current','page');});
+  const observer=new MutationObserver(()=>{if($(id).open){$('nav-call').classList.remove('selected');$('nav-call').removeAttribute('aria-current');$(nav).classList.add('selected');}});
+  observer.observe($(id),{attributes:true,attributeFilter:['open']});
+}
+if(window.desktop?.windowAction){
+  $('window-controls').hidden=false;
+  for(const button of document.querySelectorAll('[data-window-action]'))button.onclick=()=>window.desktop.windowAction(button.dataset.windowAction).catch(()=>toast('Не удалось изменить состояние окна.'));
+}
+$('fullscreen').onclick=async()=>{
+  try{
+    let active;
+    if(window.desktop?.windowAction)active=(await window.desktop.windowAction('fullscreen')).fullscreen;
+    else if(document.fullscreenElement){await document.exitFullscreen();active=false;}
+    else{await document.documentElement.requestFullscreen();active=true;}
+    $('fullscreen').setAttribute('aria-label',active?'Выйти из полноэкранного режима':'На весь экран');$('fullscreen').title=active?'Выйти из полноэкранного режима':'На весь экран';
+  }catch{toast('Полноэкранный режим недоступен.');}
+};
+document.addEventListener('fullscreenchange',()=>{if(!window.desktop?.windowAction){const label=document.fullscreenElement?'Выйти из полноэкранного режима':'На весь экран';$('fullscreen').setAttribute('aria-label',label);$('fullscreen').title=label;}});
 render(session.snapshot());
 void runNetworkCheck();
