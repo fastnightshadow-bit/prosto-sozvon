@@ -39,11 +39,28 @@ test('unknown data callers are closed before a handshake can open',()=>{
   assert.equal(closed,true);
 });
 
+test('host departure while guest microphone permission is pending cancels the join',()=>{
+  const session=makeSession();session.state='joining';session.isHost=false;session.startReject=null;
+  const generation=session.generation;session.hostGone();
+  assert.equal(session.state,'idle');assert.ok(session.generation>generation);
+});
+
+test('host keeps a valid handshake alive while ICE searches beyond ten seconds',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const session=makeSession();session.isHost=true;session.state='joined';session.directory={add(){},snapshot(){return [];}};session.broadcast=()=>{};
+  const link=new EventEmitter();link.peer='sozvon-'+'a'.repeat(32);link.metadata={protocol:'sozvon-v1',name:'Friend'};let closed=false;
+  link.close=()=>{closed=true;};session.acceptLink(link);
+  t.mock.timers.tick(15000);assert.equal(closed,false,'a delayed ICE handshake must not be killed at ten seconds');
+  link.open=true;link.emit('open');assert.equal(session.links.has(link.peer),true);
+  t.mock.timers.tick(60000);assert.equal(closed,false,'the deadline must be cancelled once open');
+});
+
 test('unanswered media calls expire so a later sweep can retry',t=>{
   t.mock.timers.enable({apis:['setTimeout','Date']});
   const session=makeSession();const call=new EventEmitter();call.peer='remote';
   call.peerConnection=new EventTarget();call.peerConnection.connectionState='new';let closed=false;call.close=()=>{closed=true;};
   session.attachCall(call);
-  t.mock.timers.tick(16000);
+  t.mock.timers.tick(16000);assert.equal(closed,false,'media must also allow slow ICE negotiation');
+  t.mock.timers.tick(40000);
   assert.equal(closed,true);assert.equal(session.calls.has('remote'),false);
 });

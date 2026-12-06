@@ -5,6 +5,8 @@ import {iceConfiguration,microphoneConstraints,readableError} from './audio.js';
 
 const config=__CONFIG__;
 const protocol='sozvon-v1';
+const iceDeadline=45000;
+const roomUnavailable=()=>Object.assign(new Error(),{type:'room-unreachable'});
 export class VoiceSession {
   constructor({onChange,onError}) {
     this.onChange=onChange; this.onError=onError; this.state='idle'; this.generation=0;
@@ -26,15 +28,16 @@ export class VoiceSession {
     this.state='joining'; this.code=cleanCode; this.isHost=mode==='create'; this.hostId='sozvon-'+cleanCode;
     this.name=cleanName; this.outputId=outputId;this.step='microphone'; this.emit();
     try {
-      const rtc=await iceConfiguration(config);
-      if(generation!==this.generation) return;
+      this.startAbort=new AbortController();
       if(this.isHost) {
         const stream=await navigator.mediaDevices.getUserMedia(microphoneConstraints(inputId));
         if(generation!==this.generation){stream.getTracks().forEach(t=>t.stop());return;}
         this.stream=stream; this.watchMic();
       }
+      this.step='routing';this.emit();
+      const rtc=await iceConfiguration(config,{signal:this.startAbort.signal});
+      if(generation!==this.generation) return;
       const id=this.isHost?this.hostId:'sozvon-'+createCode();
-      this.startAbort=new AbortController();
       const peer=await connectSignaling({createId:attempt=>attempt===0?id:'sozvon-'+createCode(),signal:this.startAbort.signal,
         onAttempt:index=>{this.step=index?'fallback':'signaling';this.emit();},
         endpoints:[config.signaling || {},...(config.signalingFallbacks || [])],
@@ -68,13 +71,16 @@ export class VoiceSession {
         let joinTimer;
         await new Promise((resolve,reject)=>{
           this.startReject=reject; this.welcome=resolve;
-          joinTimer=setTimeout(()=>reject(new Error('Комната не ответила. Попросите друга создать новую и скопировать код.')),20000);
+          joinTimer=setTimeout(()=>reject(roomUnavailable()),iceDeadline+5000);
           this.timers.add(joinTimer);
           const link=this.peer.connect(this.hostId,{reliable:true,serialization:'json',metadata:{protocol,name:cleanName}});
           this.hostLink=link; this.lastHostSeen=Date.now();
           link.on('data',data=>this.fromHost(data));
           link.on('close',()=>this.hostGone());
           link.on('error',error=>{if(this.state==='joining')reject(error);else this.hostGone();});
+          link.peerConnection?.addEventListener('connectionstatechange',()=>{
+            if(active() && this.state==='joining' && link.peerConnection.connectionState==='failed')reject(roomUnavailable());
+          });
         });
         clearTimeout(joinTimer);this.timers.delete(joinTimer);this.startReject=null;
         if(generation!==this.generation)return;
@@ -94,10 +100,11 @@ export class VoiceSession {
     if(!this.isHost || !this.directory || this.handshakes.size>=8 || link.metadata?.protocol!==protocol || !validMember({id:link.peer,name:link.metadata?.name,muted:false})) {
       link.close();return;
     }
-    const deadline=setTimeout(()=>{this.handshakes.delete(link);link.close();this.timers.delete(deadline);},10000);
+    const deadline=setTimeout(()=>{this.handshakes.delete(link);link.close();this.timers.delete(deadline);},iceDeadline);
     this.handshakes.set(link,deadline);this.timers.add(deadline);
     const clearHandshake=()=>{clearTimeout(deadline);this.handshakes.delete(link);this.timers.delete(deadline);};
     link.on('open',()=>{
+      if(!this.handshakes.has(link))return;
       clearHandshake();
       if(this.state!=='joined'){link.close();return;}
       try {
@@ -173,7 +180,7 @@ export class VoiceSession {
     this.calls.set(call.peer,call);
     const expire=()=>{
       if(this.callTimers.has(call))return;
-      const timer=setTimeout(()=>{if(this.calls.get(call.peer)===call){call.close();this.removeCall(call.peer,call);}},12000);
+      const timer=setTimeout(()=>{if(this.calls.get(call.peer)===call){call.close();this.removeCall(call.peer,call);}},iceDeadline);
       this.callTimers.set(call,timer);this.timers.add(timer);
     };
     const clearDeadline=()=>{const timer=this.callTimers.get(call);clearTimeout(timer);this.timers.delete(timer);this.callTimers.delete(call);};
@@ -216,6 +223,7 @@ export class VoiceSession {
   }
   hostGone() {
     if(this.state==='idle' || this.isHost)return;
+    if(this.state==='joining' && this.startReject){this.startReject(roomUnavailable());return;}
     this.leave();this.onError('Создатель вышел — комната закрыта. Можно создать новую.');
   }
   watchMic() {

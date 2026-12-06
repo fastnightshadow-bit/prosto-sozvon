@@ -15,7 +15,8 @@ test('only PeerJS OPEN succeeds; cancelling a probe closes the socket',async()=>
   controller.abort();assert.equal((await cancelled).code,'CANCELLED');assert.equal(socket.closed,true);
 });
 test('report excludes names, rooms, URLs with tokens, and raw error messages',()=>{
-  const report=makeNetworkReport({version:'0.1.3',results:[{host:'signal.example',ok:false,code:'TIMEOUT',token:'secret'}],native:{events:[{host:'signal.example',code:'net::ERR_NAME_NOT_RESOLVED',url:'https://site?token=secret'}]},name:'private-name',room:'private-room'});
+  const report=makeNetworkReport({version:'0.1.3',results:[{host:'signal.example',ok:false,code:'TIMEOUT',token:'secret'}],native:{events:[{host:'signal.example',code:'net::ERR_NAME_NOT_RESOLVED',url:'https://site?token=secret'}]},relay:{code:'RELAY_TIMEOUT',username:'private-name',credential:'secret',errors:[{code:701,url:'turn:private-room',text:'secret'}]},name:'private-name',room:'private-room'});
+  assert.match(report,/Relay: RELAY_TIMEOUT/);assert.match(report,/TURN error: 701/);
   assert.match(report,/ERR_NAME_NOT_RESOLVED/);assert.doesNotMatch(report,/secret|private-name|private-room|https:/);
   assert.match(networkAdvice('net::ERR_NAME_NOT_RESOLVED'),/адрес/);
 });

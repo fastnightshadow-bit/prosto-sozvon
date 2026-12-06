@@ -2,6 +2,7 @@ import {VoiceSession} from './voice.js';
 import {formatCode} from './protocol.js';
 import {readableError,microphoneConstraints} from './audio.js';
 import {signalingEndpoints,probeEndpoint,networkAdvice,makeNetworkReport,nativeError} from './network.js';
+import {probeRelay} from './relay-probe.js';
 
 const $=id=>document.getElementById(id);
 const icon=(name)=>`<svg><use href="#i-${name}"/></svg>`;
@@ -9,6 +10,7 @@ let preferences;
 try {preferences=JSON.parse(localStorage.getItem('sozvon-preferences')||'{}');}catch{preferences={};}
 let current={state:'idle',members:[]},testStream=null,testTimeout=null,meterStream=null,meterContext=null,meterFrame=null,toastTimeout=null,statsTimer=null;
 let networkResults=[],nativeNetwork={},networkChecking=false,networkController=null,networkRun=0,joinRequest=0,lastFailureStep='',networkRepairing=false;
+let relayResult=null,relayChecking=false;
 const endpoints=signalingEndpoints(__CONFIG__);
 const session=new VoiceSession({onChange:render,onError:showError});
 $('nickname').value=preferences.name || '';
@@ -26,10 +28,10 @@ function render(snapshot) {
   $('lobby').hidden=snapshot.state!=='idle';$('joining').hidden=snapshot.state!=='joining';$('room').hidden=!joined;
   $('page-title').innerHTML=joined?'Все свои. <span>Все рядом.</span>':'Свои люди.<br><span>На одной волне.</span>';
   $('page-subtitle').textContent=joined?'Разговор начинается с простого «привет».':snapshot.state==='joining'?'Готовим место для вашего разговора.':'Создайте комнату, позовите друзей — и просто говорите.';
-  const steps={microphone:['Проверяем микрофон','Разрешите доступ, если Windows об этом спросит.'],signaling:['Находим сервер','Устанавливаем защищённое соединение.'],fallback:['Пробуем резервный путь','Основной сервер не ответил. Ничего переключать не нужно.'],room:['Входим к друзьям','Ищем комнату и соединяем участников.']};
+  const steps={microphone:['Проверяем микрофон','Разрешите доступ, если Windows об этом спросит.'],routing:['Готовим соединение','Получаем актуальные настройки ретранслятора.'],signaling:['Находим сервер','Устанавливаем защищённое соединение.'],fallback:['Пробуем резервный путь','Основной сервер не ответил. Ничего переключать не нужно.'],room:['Входим к друзьям','Соединяем участников. В сложной сети это может занять до 50 секунд.']};
   const step=steps[snapshot.step] || steps.signaling;
   $('joining-title').textContent=step[0];$('joining-description').textContent=step[1];
-  for(const [id,active] of [['step-mic',snapshot.step==='microphone'],['step-server',['signaling','fallback'].includes(snapshot.step)],['step-room',snapshot.step==='room']])$(id).classList.toggle('active',active);
+  for(const [id,active] of [['step-mic',snapshot.step==='microphone'],['step-server',['routing','signaling','fallback'].includes(snapshot.step)],['step-room',snapshot.step==='room']])$(id).classList.toggle('active',active);
   $('nav-count').textContent=snapshot.members.length;
   $('profile-name').textContent=preferences.name || 'Это вы';
   $('profile-avatar').textContent=(preferences.name || '?').slice(0,1).toUpperCase();
@@ -96,6 +98,7 @@ async function start(mode) {
     const nativeCode=nativeError(nativeNetwork);
     showError(nativeCode && ['signaling','fallback'].includes(error.step)?networkAdvice(nativeCode):readableError(error));render(session.snapshot());
     if(['signaling','fallback'].includes(error.step))void runNetworkCheck(false);
+    else if(error.step==='room')void runNetworkCheck(false,true);
   }
 }
 $('create-room').onclick=()=>start('create');$('join-room').onclick=()=>start('join');
@@ -161,9 +164,10 @@ window.addEventListener('beforeunload',()=>{joinRequest++;stopNetworkCheck();sto
 
 function renderNetwork(){
   const ready=networkResults.some(r=>r.ok);
-  const state=current.state==='joined'?'ready':current.state==='joining' || networkChecking?'checking':ready?'ready':networkResults.length?'error':'unknown';
+  const relayFailed=relayResult && !relayResult.ok;
+  const state=current.state==='joined'?'ready':current.state==='joining' || networkChecking?'checking':relayFailed?'error':ready?'ready':networkResults.length?'error':'unknown';
   $('network-badge').dataset.state=state;
-  $('network-status').textContent=current.state==='joined'?'Вы в комнате':current.state==='joining'?'Подключаемся':networkChecking?'Проверяем соединение':ready?'Сервер доступен':networkResults.length?'Нужна проверка связи':'Проверить соединение';
+  $('network-status').textContent=current.state==='joined'?'Вы в комнате':current.state==='joining'?'Подключаемся':networkChecking?'Проверяем соединение':relayFailed?'Ретранслятор недоступен':ready?'Сервер доступен':networkResults.length?'Нужна проверка связи':'Проверить соединение';
   $('network-results').replaceChildren();
   for(const endpoint of endpoints){
     const result=networkResults.find(r=>r.host===endpoint.host);const row=document.createElement('div');row.className='network-result';row.dataset.state=result?.ok?'ready':networkChecking?'checking':result?'error':'unknown';
@@ -171,8 +175,12 @@ function renderNetwork(){
     const detail=document.createElement('span');detail.textContent=result?.ok?`Доступен${Number.isFinite(result.ms)?' · '+result.ms+' мс':''}`:networkChecking?'Проверяем…':result?'Нет ответа':'Ещё не проверен';
     row.append(label,detail);$('network-results').append(row);
   }
+  const relayRow=document.createElement('div');relayRow.className='network-result';relayRow.dataset.relay='true';relayRow.dataset.state=relayChecking?'checking':relayResult?.ok?'ready':relayResult?'error':'unknown';
+  const relayLabel=document.createElement('strong');relayLabel.textContent='Ретранслятор звонков';
+  const relayDetail=document.createElement('span');relayDetail.textContent=relayChecking?'Проверяем…':relayResult?.ok?'Доступен · TURN':relayResult?'Недоступен':'Нажмите «Проверить снова»';
+  relayRow.append(relayLabel,relayDetail);$('network-results').append(relayRow);
   const code=nativeError(nativeNetwork);
-  $('network-advice').textContent=networkChecking?'Обычно это занимает несколько секунд.':ready?'Можно создавать комнату или входить по коду. Доступность звука проверяется уже в звонке.':networkResults.length?networkAdvice(code):'Нажмите «Проверить снова», чтобы проверить доступ к серверам.';
+  $('network-advice').textContent=networkChecking?'Проверка серверов и ретранслятора может занять до 30 секунд.':ready && relayFailed?'Сервер комнат доступен, но ретранслятор не отвечает. Между разными роутерами вход и звук могут не работать. Скопируйте отчёт для разработчика.':ready?relayResult?.ok?'Сервер комнат и ретранслятор доступны. Передачу звука между участниками проверяем уже в звонке.':'Сервер комнат доступен. Нажмите «Проверить снова», чтобы также проверить ретранслятор.':networkResults.length?networkAdvice(code):'Нажмите «Проверить снова», чтобы проверить доступ к серверам.';
   $('check-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
   $('repair-network').hidden=ready || !nativeNetwork.events?.some(e=>/NAME_NOT_RESOLVED|DNS_|PROXY_|TUNNEL_CONNECTION_FAILED/.test(e.code)) || !window.desktop?.repairNetwork;
   $('repair-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
@@ -180,40 +188,41 @@ function renderNetwork(){
   $('reset-network').disabled=networkChecking || networkRepairing || current.state!=='idle';
   $('create-room').disabled=$('join-room').disabled=networkRepairing;
 }
-function stopNetworkCheck(){networkRun++;networkController?.abort();networkController=null;networkChecking=false;}
-async function runNetworkCheck(clear=true){
+function stopNetworkCheck(){networkRun++;networkController?.abort();networkController=null;networkChecking=false;relayChecking=false;}
+async function runNetworkCheck(clear=true,includeRelay=false){
   if(current.state!=='idle' || networkRepairing)return;
   stopNetworkCheck();const run=networkRun;networkController=new AbortController();const signal=networkController.signal;
-  networkChecking=true;networkResults=[];renderNetwork();
+  networkChecking=true;networkResults=[];relayChecking=includeRelay;if(includeRelay)relayResult=null;renderNetwork();
   if(clear)await window.desktop?.clearNetworkErrors?.().catch(()=>{});
   if(run!==networkRun)return;
-  const results=await Promise.all(endpoints.map(endpoint=>probeEndpoint(endpoint,{signal})));
+  const [results,relay]=await Promise.all([Promise.all(endpoints.map(endpoint=>probeEndpoint(endpoint,{signal}))),includeRelay?probeRelay(__CONFIG__,{signal}):null]);
   if(run!==networkRun)return;
   if(!results.some(r=>r.ok))await window.desktop?.diagnoseNetwork?.().catch(()=>{});
   if(run!==networkRun)return;
   const info=await window.desktop?.getNetworkInfo?.().catch(()=>({})) || {};
   if(run!==networkRun)return;
-  networkResults=results;nativeNetwork=info;networkChecking=false;
+  networkResults=results;nativeNetwork=info;networkChecking=false;relayChecking=false;if(includeRelay)relayResult=relay;
   if(results.some(r=>r.ok) && ['signaling','fallback'].includes(lastFailureStep))$('alert').hidden=true;
   renderNetwork();
 }
 function openNetwork(){$('network-dialog').showModal();renderNetwork();if(!networkResults.length && !networkChecking)void runNetworkCheck(false);}
 for(const id of ['open-network','network-badge','error-network'])$(id).onclick=openNetwork;
-$('check-network').onclick=()=>runNetworkCheck();
+$('check-network').onclick=()=>runNetworkCheck(true,true);
 $('copy-network-report').onclick=async()=>{
   try{
     const info=await window.desktop?.getNetworkInfo?.().catch(()=>nativeNetwork) || nativeNetwork;
-    const report=makeNetworkReport({version:__APP_VERSION__,results:networkResults,native:info,stage:lastFailureStep});
+    const report=makeNetworkReport({version:__APP_VERSION__,results:networkResults,native:info,stage:lastFailureStep,relay:relayResult});
     if(window.desktop)await window.desktop.copyText(report);else await navigator.clipboard.writeText(report);
     $('network-action-status').textContent='Отчёт скопирован. Его можно вставить в сообщение.';
   }catch{$('network-action-status').textContent='Не удалось скопировать отчёт. Повторите попытку.';}
 };
 async function repairNetwork(reset=false){
   if(current.state!=='idle' || networkRepairing)return;
+  const recheckRelay=!!relayResult;
   stopNetworkCheck();networkRepairing=true;renderNetwork();
   try{const result=await (reset?window.desktop.resetNetwork():window.desktop.repairNetwork());$('network-action-status').textContent=result.message || 'Системные настройки восстановлены.';}
   catch{$('network-action-status').textContent='Не удалось изменить параметры. Скопируйте отчёт.';}
-  finally{networkRepairing=false;await runNetworkCheck(false);if(!reset && networkResults.some(r=>r.ok))$('network-action-status').textContent='Соединение восстановлено. Можно создавать комнату или входить по коду.';}
+  finally{networkRepairing=false;await runNetworkCheck(false,recheckRelay);if(!reset && networkResults.some(r=>r.ok) && (!relayResult || relayResult.ok))$('network-action-status').textContent='Соединение восстановлено. Можно создавать комнату или входить по коду.';}
 }
 $('repair-network').onclick=()=>repairNetwork();$('reset-network').onclick=()=>repairNetwork(true);
 document.addEventListener('keydown',e=>{if(e.ctrlKey && e.shiftKey && e.code==='KeyM' && current.state==='joined')session.setMuted(!current.muted);});

@@ -33,10 +33,11 @@ export function networkAdvice(code='') {
 
 export function nativeError(info){const errors=info?.events || [];return errors.findLast(e=>e.code!=='net::ERR_FAILED')?.code || errors.at(-1)?.code;}
 
-export function makeNetworkReport({version,results=[],native={},stage=''}={}) {
+export function makeNetworkReport({version,results=[],native={},stage='',relay}={}) {
   const clean=value=>String(value || '').replace(/[^a-zA-Z0-9._: -]/g,'').slice(0,100);
   return ['Prosto Sozvon '+clean(version),new Date().toISOString(),'Stage: '+clean(stage),
     ...results.map(r=>`${clean(r.host)}: ${r.ok?'OPEN':clean(r.code)} (${Number(r.ms)||0} ms)`),
+    ...(relay?[`Relay: ${clean(relay.code)} (${Number(relay.ms)||0} ms)`,...(relay.errors || []).map(e=>'TURN error: '+(Number(e.code)||0))]:[]),
     ...(native.events || []).map(e=>`${clean(e.host)}: ${clean(e.code)}`),
     ...(native.httpChecks || []).map(e=>`${clean(e.host)}: HTTPS ${Number(e.status)||0}`),
     'Network mode: '+clean(native.mode || 'system')].join('\n');

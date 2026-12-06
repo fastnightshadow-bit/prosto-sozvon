@@ -2,7 +2,8 @@
   "signaling": {},
   "signalingFallbacks": [{"host":"prosto-sozvon-signal.rr9sbdd8yb.chatgpt.site","port":443,"path":"/","secure":true}],
   "stun": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"],
-  "openRelay": true,
+  "iceConfigUrl": "https://prosto-sozvon-signal.rr9sbdd8yb.chatgpt.site/ice",
+  "openRelay": false,
   "iceServers": [],
   "iceTransportPolicy": "all"
 }

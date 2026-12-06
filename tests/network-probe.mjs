@@ -16,5 +16,5 @@ try {
   const result=await page.evaluate(config=>iceProbe.probe(config),config);
   console.log(JSON.stringify(result,null,2));
   await writeFile('test-results/public-turn.json',JSON.stringify(result,null,2));
-  if(!result.relay)process.exitCode=1;
+  if(!result.ok)process.exitCode=1;
 }finally{await browser.close();await new Promise(r=>server.close(r));}

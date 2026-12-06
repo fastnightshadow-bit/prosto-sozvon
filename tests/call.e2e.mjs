@@ -14,6 +14,7 @@ let signalServer;
 const signal=PeerServer({port:9011,host:'127.0.0.1',path:'/peer'},server=>signalServer=server);
 signal.on('message',(client,message)=>console.log('SIGNAL',message.type));
 const config=process.env.SOZVON_PUBLIC_TEST?JSON.parse(await readFile('config.json','utf8')):{signaling:{host:'127.0.0.1',port:9011,path:'/peer',secure:false},stun:[],openRelay:false,iceServers:[]};
+if(process.env.SOZVON_RELAY_TEST)config.iceTransportPolicy='relay';
 let fallbackServer;
 if(process.env.SOZVON_FALLBACK_TEST && !process.env.SOZVON_PUBLIC_TEST){
   fallbackServer=new WebSocketServer({host:'127.0.0.1',port:9013});
@@ -41,11 +42,15 @@ const browser=await _electron.launch({args:['--no-sandbox','tests/electron-harne
 let alice,bob;
 try {
   alice=await browser.firstWindow(); bob=browser.windows().find(p=>p!==alice) || await browser.waitForEvent('window');
-  for(const page of [alice,bob])page.setDefaultTimeout(30000);
+  for(const page of [alice,bob])page.setDefaultTimeout(60000);
   let blockedConnections=0;
   if(process.env.SOZVON_FALLBACK_TEST)for(const page of process.env.SOZVON_FALLBACK_HOST?[alice,bob]:[bob])await page.routeWebSocket(process.env.SOZVON_PUBLIC_TEST?'wss://0.peerjs.com/**':'ws://127.0.0.1:9011/**',ws=>{blockedConnections++;ws.close();});
   const errors=[];
   for(const p of [alice,bob])await p.addInitScript(()=>{const Native=window.RTCPeerConnection;window.__rtc=[];window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.__rtc.push(this);}};});
+  if(process.env.SOZVON_SLOW_ICE_TEST)for(const p of [alice,bob])await p.addInitScript(()=>{
+    const native=RTCPeerConnection.prototype.addIceCandidate;
+    RTCPeerConnection.prototype.addIceCandidate=async function(candidate){await new Promise(r=>setTimeout(r,14000));if(this.signalingState!=='closed')return native.call(this,candidate);};
+  });
   for(const p of [alice,bob]) {p.on('pageerror',error=>{errors.push(error.message);console.log('PAGE ERROR',error.message);});p.on('console',m=>{if(m.type()==='error')console.log('CONSOLE',m.text());});}
   const appUrl=process.env.SOZVON_FILE_TEST?pathToFileURL(path.join(root,'index.html')).href:'http://127.0.0.1:9012';
   await Promise.all([alice.goto(appUrl),bob.goto(appUrl)]);
@@ -60,15 +65,29 @@ try {
   await bob.getByRole('button',{name:'Присоединиться',exact:true}).click();
   await bob.getByRole('alert').filter({hasText:'32'}).waitFor();
   await bob.getByLabel('Код комнаты').fill(code);
+  const joinStarted=Date.now();
   await bob.getByRole('button',{name:'Присоединиться',exact:true}).click();
   await bob.locator('[data-room-code]').waitFor();
+  if(process.env.SOZVON_SLOW_ICE_TEST)assert.ok(Date.now()-joinStarted>=13000,'test must really delay the room handshake beyond the old ten-second deadline');
   console.log('Guest joined room');
-  await alice.locator('[data-peer-state="connected"]').waitFor({timeout:25000});
-  await bob.locator('[data-peer-state="connected"]').waitFor({timeout:25000});
+  await alice.locator('[data-peer-state="connected"]').waitFor({timeout:50000});
+  await bob.locator('[data-peer-state="connected"]').waitFor({timeout:50000});
   // Public diagnostic surface exposes WebRTC stats to the UI, not test-only globals.
   await alice.getByRole('button',{name:'Состояние соединения'}).click();
   await alice.locator('[data-received-packets]').filter({hasText:/[1-9]/}).waitFor({timeout:20000});
   await alice.getByRole('button',{name:'Закрыть',exact:true}).click();
+  await bob.getByRole('button',{name:'Состояние соединения'}).click();
+  await bob.locator('[data-received-packets]').filter({hasText:/[1-9]/}).waitFor({timeout:20000});
+  await bob.getByRole('button',{name:'Закрыть',exact:true}).click();
+  if(process.env.SOZVON_RELAY_TEST)for(const page of [alice,bob]){
+    const types=await page.evaluate(async()=>{
+      const routes=[];
+      for(const pc of window.__rtc){if(pc.connectionState!=='connected')continue;const stats=await pc.getStats();stats.forEach(r=>{if(r.type==='transport' && r.selectedCandidatePairId){const pair=stats.get(r.selectedCandidatePairId);routes.push(stats.get(pair.localCandidateId)?.candidateType);}});}
+      return routes;
+    });
+    assert.ok(types.length>=2,'both room data and audio must connect');
+    assert.ok(types.every(type=>type==='relay'),'relay-only test must not pass via same-machine host candidates');
+  }
   await bob.getByRole('button',{name:'Выключить микрофон',exact:true}).click();
   await alice.locator('[data-participant-name="Борис"][data-muted="true"]').waitFor();
   await bob.getByRole('button',{name:'Включить микрофон',exact:true}).click();
@@ -84,16 +103,17 @@ try {
   await bob.getByRole('alert').filter({hasText:'не найдена'}).waitFor({timeout:process.env.SOZVON_FALLBACK_TEST?25000:10000});
   await bob.evaluate(()=>localStorage.setItem('sozvon-preferences',JSON.stringify({name:'Борис',inputId:'unplugged-device'})));
   await bob.reload();await bob.getByRole('button',{name:'Настройки звука',exact:true}).first().click();
+  await bob.locator('#input-device option:checked').filter({hasText:'недоступно'}).waitFor({state:'attached'});
   assert.match(await bob.locator('#input-device').evaluate(s=>s.selectedOptions[0].textContent),/недоступно/);
   await bob.locator('#input-device').selectOption('');await bob.getByRole('button',{name:'Закрыть',exact:true}).click();
   await bob.screenshot({path:'test-results/home.png'});
   assert.deepEqual(errors,[]);
   if(process.env.SOZVON_FALLBACK_TEST)assert.ok(blockedConnections>0,'The guest must encounter a blocked primary connection');
-  console.log('PASS: two real clients joined; inbound audio RTP received; mute/deafen worked; host departure closed the room; missing rooms fail promptly; unplugged microphone can be reset.');
+  console.log('PASS: two real clients joined; inbound audio RTP received on both; mute/deafen worked; host departure closed the room; missing rooms fail promptly; unplugged microphone can be reset. Relay-only: '+Boolean(process.env.SOZVON_RELAY_TEST));
 } catch(error) {
   if(alice){console.log('ALICE',await alice.locator('body').innerText());await alice.screenshot({path:'test-results/failure.png'});}
   if(bob)console.log('BOB',await bob.locator('body').innerText());
-  for(const p of [alice,bob])if(p)console.log('RTC',await p.evaluate(()=>window.__rtc.map(pc=>({ice:pc.iceConnectionState,state:pc.connectionState,local:pc.localDescription?.sdp,remote:pc.remoteDescription?.sdp}))));
+  for(const p of [alice,bob])if(p)console.log('RTC',await p.evaluate(()=>window.__rtc.map(pc=>({ice:pc.iceConnectionState,state:pc.connectionState,local:!!pc.localDescription,remote:!!pc.remoteDescription}))));
   throw error;
 } finally {
   await browser.close();
