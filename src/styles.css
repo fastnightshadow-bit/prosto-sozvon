@@ -108,19 +108,19 @@ svg.portrait {
   position: relative;
   display: flex;
   flex-direction: column;
-  margin: 18px;
-  height: calc(100vh - 36px);
+  margin: 0;
+  height: 100vh;
   min-height: 610px;
   overflow: hidden;
-  border: 1px solid rgba(212, 208, 233, .28);
-  border-radius: 21px;
+  border: 0;
+  border-radius: 0;
   background:
     radial-gradient(
       ellipse at 48% 18%,
       rgba(44, 43, 54, .22),
       transparent 60%),
     #111116;
-  box-shadow: 0 20px 70px #0005, inset 0 1px 0 #ffffff09;
+  box-shadow: none;
 }
 .ambient-art {
   position: absolute;
@@ -157,13 +157,14 @@ svg.portrait {
 .brand {
   display: flex;
   align-items: center;
-  gap: 21px;
+  gap: 12px;
   padding: 6px 0;
   background: none;
-  font-size: 25px;
+  font-size: 20px;
   letter-spacing: -.8px;
   font-weight: 600;
   line-height: 1;
+  white-space: nowrap;
 }
 .brand svg {
   width: 32px;
@@ -1547,8 +1548,6 @@ body[data-call-state=joining] .page-heading {
 }
 @media (max-height: 700px) {
   .app-shell {
-    margin: 10px;
-    height: calc(100vh - 20px);
     min-height: 580px;
   }
   .page-heading,
@@ -1620,7 +1619,7 @@ body[data-call-state=joining] .page-heading {
   }
   .brand {
     gap: 15px;
-    font-size: 23px;
+    font-size: 19px;
   }
   .brand svg {
     width: 29px;
@@ -1671,7 +1670,7 @@ body[data-call-state=joining] .page-heading {
     height: 20px;
   }
   .brand {
-    font-size: 22px;
+    font-size: 18px;
     gap: 11px;
   }
   .window-controls button {
@@ -1680,9 +1679,6 @@ body[data-call-state=joining] .page-heading {
 }
 @media (max-width: 759px) {
   .app-shell {
-    margin: 9px;
-    border-radius: 18px;
-    height: calc(100vh - 18px);
     min-height: 600px;
   }
   .topbar {
@@ -1690,7 +1686,7 @@ body[data-call-state=joining] .page-heading {
     padding: 0 17px;
   }
   .brand {
-    font-size: 21px;
+    font-size: 18px;
     gap: 11px;
   }
   .brand svg {
@@ -1854,7 +1850,7 @@ body[data-call-state=joining] .page-heading {
     padding: 0 14px;
   }
   .brand {
-    font-size: 21px;
+    font-size: 17px;
     gap: 10px;
   }
   .main-nav {
